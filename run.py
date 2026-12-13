@@ -3,9 +3,10 @@
 The runner evaluates one pool-dataset file at a time. Each file produces a
 single result JSON tagged with its category and task.
 
-* **Remote mode** (Cloud Build): ``POOL_FILES`` lists GCS object paths inside
-  ``GCLOUD_BUCKET``. Each file is downloaded, evaluated, and the result JSON
-  is uploaded back to ``gs://${GCLOUD_BUCKET}/${RESULTS_PATH}/<file>.json``.
+* **Remote mode** (Cloud Build or CodeBuild): ``POOL_FILES`` lists object paths
+  inside ``GCLOUD_BUCKET`` on GCS or S3 (``STORAGE_PROVIDER``). Each file is
+  downloaded, evaluated, and the result JSON is uploaded back to
+  ``${GCLOUD_BUCKET}/${RESULTS_PATH}/<file>.json``.
   The runner finalises the job by posting to
   ``POST {API_HOST}/evaluation-jobs/{JOB_ID}/finalize``.
 * **Local mode**: ``POOL_FILES`` is unset, so JSON files in ``.tasks/`` are
@@ -35,10 +36,7 @@ from src.core.common import (
     setup_directories,
 )
 from src.core.config import EvalConfig
-from src.core.helpers import (
-    download_pool_file_from_gcs,
-    upload_result_file_to_gcs,
-)
+from src.core.helpers import download_pool_file, upload_result_file
 from src.db_operations import JobOutcome, finalize_job
 from src.task import LMHDataset
 
@@ -148,7 +146,9 @@ def _slugify_source(source: str) -> str:
     return f"{stem}-{digest}"
 
 
-def _materialise_pool_file(source: str, is_remote: bool, bucket: Optional[str]) -> str:
+def _materialise_pool_file(
+    source: str, is_remote: bool, bucket: Optional[str], provider: str = "gcs"
+) -> str:
     """Place a pool file into TEMP_DIR in the flat format LMHDataset expects.
 
     Returns the basename (without extension) of the file inside TEMP_DIR.
@@ -159,10 +159,11 @@ def _materialise_pool_file(source: str, is_remote: bool, bucket: Optional[str]) 
     if is_remote:
         if not bucket:
             raise ValueError("GCLOUD_BUCKET is required for remote pool files")
-        download_pool_file_from_gcs(
+        download_pool_file(
             bucket=bucket,
             object_path=source,
             dest_path=dest_path,
+            provider=provider,
         )
     else:
         os.makedirs(TEMP_DIR, exist_ok=True)
@@ -198,13 +199,15 @@ def _evaluate_one_file(
     model: Any = None,
 ) -> Tuple[str, str]:
     """Evaluate a single pool file. Returns (local_result_path, result_filename)."""
-    file_stem = _materialise_pool_file(source, is_remote, config.bucket)
+    file_stem = _materialise_pool_file(
+        source, is_remote, config.bucket, config.storage_provider
+    )
 
     dataset = LMHDataset(file_stem, directory=TEMP_DIR)
     dataset.export()
 
     # Materialise any referenced media into TEMP_DIR for lm_eval's loader.
-    # Remote mode passes the GCS bucket so references stored as object paths
+    # Remote mode passes the bucket so references stored as object paths
     # (e.g. ``cat-1/dataset-7/img.png``) can be pulled down on demand.
     media_bucket = config.bucket if is_remote else None
     media_object_prefix = (config.media_object_prefix or "") if is_remote else ""
@@ -216,12 +219,14 @@ def _evaluate_one_file(
                 TEMP_DIR,
                 bucket=media_bucket,
                 object_prefix=media_object_prefix,
+                provider=config.storage_provider,
             )
             copy_audio_to_temp(
                 split_file,
                 TEMP_DIR,
                 bucket=media_bucket,
                 object_prefix=media_object_prefix,
+                provider=config.storage_provider,
             )
 
     category = str(dataset.category_id or config.category_id or "")
@@ -320,10 +325,11 @@ def _run() -> int:
                 model=model,
             )
             if is_remote and config.bucket and config.results_path:
-                upload_result_file_to_gcs(
+                upload_result_file(
                     bucket=config.bucket,
                     local_path=local_result,
                     object_path=f"{config.results_path.rstrip('/')}/{result_filename}",
+                    provider=config.storage_provider,
                 )
             logger.info("Completed: %s", source)
         except Exception as exc:  # pylint: disable=broad-exception-caught

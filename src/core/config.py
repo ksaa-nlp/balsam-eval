@@ -2,9 +2,10 @@
 
 The runner is launched in two ways:
 
-* Remote (Cloud Build): the backend sets ``API_HOST``, ``FINALIZE_TOKEN``,
-  ``JOB_ID``, ``GCLOUD_BUCKET``, ``RESULTS_PATH`` and ``POOL_FILES`` (a
-  comma-separated list of GCS object paths to evaluate). ``FINALIZE_TOKEN`` is
+* Remote (Cloud Build or CodeBuild): the backend sets ``API_HOST``,
+  ``FINALIZE_TOKEN``, ``JOB_ID``, ``GCLOUD_BUCKET``, ``RESULTS_PATH`` and
+  ``POOL_FILES`` (a comma-separated list of object paths to evaluate), plus
+  ``STORAGE_PROVIDER`` (``gcs`` by default, or ``s3``). ``FINALIZE_TOKEN`` is
   a per-job JWT (scope=``finalize``, ~1-week TTL) the runner sends back as a
   Bearer token when calling ``POST /evaluation-jobs/:id/finalize``.
 * Local: only ``MODEL`` / ``ADAPTER`` (and optionally ``BASE_URL`` / ``API_KEY``)
@@ -35,7 +36,8 @@ class EvalConfig:
     benchmark_version_id: Optional[str] = None
     category_id: Optional[str] = None
 
-    # GCS coordinates (remote mode only)
+    # Object storage coordinates (remote mode only)
+    storage_provider: str = "gcs"
     bucket: Optional[str] = None
     results_path: Optional[str] = None
     media_object_prefix: Optional[str] = None
@@ -71,6 +73,8 @@ class EvalConfig:
             benchmark_id=os.getenv("BENCHMARK_ID"),
             benchmark_version_id=os.getenv("BENCHMARK_VERSION_ID"),
             category_id=os.getenv("CATEGORY"),
+            storage_provider=(os.getenv("STORAGE_PROVIDER") or "").strip() or "gcs",
+            # GCLOUD_BUCKET names the bucket on GCS and S3 alike.
             bucket=os.getenv("GCLOUD_BUCKET"),
             results_path=os.getenv("RESULTS_PATH"),
             media_object_prefix=os.getenv("MEDIA_OBJECT_PREFIX"),
@@ -156,6 +160,11 @@ class EvalConfig:
             )
         if not self.pool_files:
             raise ValueError("POOL_FILES is required for remote run")
+        # Checked here, not in from_env, so main() can still rebuild the config to finalize.
+        if self.storage_provider not in ("gcs", "s3"):
+            raise ValueError(
+                f"STORAGE_PROVIDER must be 'gcs' or 's3', got {self.storage_provider!r}"
+            )
 
     def get_model_args(self, base_url: Optional[str] = None) -> dict[str, Any]:
         """Return the kwargs to pass to the adapter constructor."""

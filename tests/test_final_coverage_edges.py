@@ -13,7 +13,7 @@ import pytest
 
 import src.task as task_module
 from src import cli, evaluation
-from src.core import common
+from src.core import common, helpers
 from src.core.config import EvalConfig
 from src.metrics import accuracy_metric, bleu_metric, metrics_utils, rouge_metric
 from src.processors.result_processing import ResultProcessor, _NumpyEncoder
@@ -37,7 +37,7 @@ def test_failed_media_download_preserves_reference(monkeypatch, tmp_path, capsys
     client.bucket.return_value.blob.return_value.download_to_filename.side_effect = (
         RuntimeError("download failed")
     )
-    monkeypatch.setattr(common.storage, "Client", Mock(return_value=client))
+    monkeypatch.setattr(helpers.storage, "Client", Mock(return_value=client))
 
     common.copy_audio_to_temp(
         str(data_file),

@@ -1,9 +1,13 @@
 """Focused coverage for inexpensive defensive and configuration branches."""
 
+import io
 import logging
 from unittest.mock import MagicMock
 
+import boto3
 import pytest
+from botocore.response import StreamingBody
+from botocore.stub import ANY, Stubber
 
 from src.adapters import utils as adapter_utils
 from src.core import helpers
@@ -37,7 +41,7 @@ def test_gcs_download_uses_blob_and_only_creates_present_parent(
     makedirs = MagicMock()
     monkeypatch.setattr(helpers.os, "makedirs", makedirs)
 
-    helpers.download_pool_file_from_gcs("bucket", "pools/input.json", destination)
+    helpers.download_pool_file("bucket", "pools/input.json", destination)
 
     client.bucket.assert_called_once_with("bucket")
     blob = client.bucket.return_value.blob
@@ -53,7 +57,7 @@ def test_gcs_upload_sets_json_content_type(monkeypatch):
     client = MagicMock()
     monkeypatch.setattr(helpers.storage, "Client", MagicMock(return_value=client))
 
-    helpers.upload_result_file_to_gcs("bucket", "local.json", "results/out.json")
+    helpers.upload_result_file("bucket", "local.json", "results/out.json")
 
     client.bucket.assert_called_once_with("bucket")
     blob = client.bucket.return_value.blob
@@ -61,6 +65,57 @@ def test_gcs_upload_sets_json_content_type(monkeypatch):
     blob.return_value.upload_from_filename.assert_called_once_with(
         "local.json", content_type="application/json; charset=utf-8"
     )
+
+
+def _stubbed_s3_client(monkeypatch):
+    client = boto3.client(
+        "s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
+    )
+    factory = MagicMock(return_value=client)
+    monkeypatch.setattr(helpers.boto3, "client", factory)
+    return client, factory
+
+
+def test_s3_download_goes_through_boto3_and_creates_the_parent(monkeypatch, tmp_path):
+    client, factory = _stubbed_s3_client(monkeypatch)
+    destination = tmp_path / "nested" / "pool.json"
+    params = {"Bucket": "bucket", "Key": "pools/input.json"}
+
+    with Stubber(client) as stubber:
+        stubber.add_response("head_object", {"ContentLength": 2}, params)
+        stubber.add_response(
+            "get_object",
+            {"Body": StreamingBody(io.BytesIO(b"{}"), 2), "ContentLength": 2},
+            params,
+        )
+        helpers.download_pool_file("bucket", "pools/input.json", str(destination), provider="s3")
+        stubber.assert_no_pending_responses()
+
+    factory.assert_called_once_with("s3")
+    assert destination.read_bytes() == b"{}"
+
+
+def test_s3_upload_sets_json_content_type(monkeypatch, tmp_path):
+    client, factory = _stubbed_s3_client(monkeypatch)
+    local = tmp_path / "local.json"
+    local.write_text("{}", encoding="utf-8")
+
+    with Stubber(client) as stubber:
+        stubber.add_response(
+            "put_object",
+            {},
+            {
+                "Bucket": "bucket",
+                "Key": "results/out.json",
+                "Body": ANY,
+                "ContentType": "application/json; charset=utf-8",
+                "ChecksumAlgorithm": ANY,
+            },
+        )
+        helpers.upload_result_file("bucket", str(local), "results/out.json", provider="s3")
+        stubber.assert_no_pending_responses()
+
+    factory.assert_called_once_with("s3")
 
 
 def test_result_scoring_rejects_missing_metric_and_ignores_malformed_containers(tmp_path):

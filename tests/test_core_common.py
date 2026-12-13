@@ -1,12 +1,16 @@
+import io
 import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import boto3
 import numpy as np
 import pytest
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
 from PIL import Image
 
-from src.core import common, multimodal_utils
+from src.core import common, helpers, multimodal_utils
 
 
 def test_setup_directories_creates_all_paths(tmp_path):
@@ -62,6 +66,7 @@ def test_copy_metrics_combined_returns_none_when_source_missing(monkeypatch, tmp
     ("reference", "expected"),
     [
         ("gs://default/path/file.png", ("default", "path/file.png")),
+        ("s3://default/path/file.png", ("default", "path/file.png")),
         ("file:/path/file.png", ("default", "path/file.png")),
         ("/path/file.png", ("default", "path/file.png")),
     ],
@@ -90,7 +95,9 @@ def test_normalise_remote_media_ref_applies_storage_prefix(reference, expected_o
     )
 
 
-@pytest.mark.parametrize("reference", ["gs://", "gs://bucket", "gs:///object"])
+@pytest.mark.parametrize(
+    "reference", ["gs://", "gs://bucket", "gs:///object", "s3://", "s3://bucket", "s3:///object"]
+)
 def test_normalise_remote_media_ref_rejects_incomplete_uri(reference):
     with pytest.raises(ValueError, match="must include a bucket and object"):
         common._normalise_remote_media_ref(reference, "default", "path")
@@ -105,6 +112,10 @@ def test_normalise_remote_media_ref_rejects_other_bucket_and_prefix():
     with pytest.raises(ValueError, match="does not match configured"):
         common._normalise_remote_media_ref(
             "gs://other/path/file.png", "default", "path"
+        )
+    with pytest.raises(ValueError, match="does not match configured"):
+        common._normalise_remote_media_ref(
+            "s3://other/path/file.png", "default", "path"
         )
     with pytest.raises(ValueError, match="outside allowed prefix"):
         common._normalise_remote_media_ref(
@@ -181,7 +192,7 @@ def test_copy_audio_downloads_gcs_refs_with_lazy_single_client(monkeypatch, tmp_
     client = Mock()
     client.bucket.side_effect = lambda name: Bucket(name)
     client_type = Mock(return_value=client)
-    monkeypatch.setattr(common.storage, "Client", client_type)
+    monkeypatch.setattr(helpers.storage, "Client", client_type)
 
     common.copy_audio_to_temp(
         str(data_file), str(tmp_path / "temp"), bucket="default", object_prefix="relative"
@@ -197,11 +208,53 @@ def test_copy_audio_downloads_gcs_refs_with_lazy_single_client(monkeypatch, tmp_
     client_type.assert_called_once_with()
 
 
+def test_copy_images_fetches_through_s3_and_keeps_refs_it_cannot_fetch(
+    monkeypatch, tmp_path, capsys
+):
+    data_file = tmp_path / "data.json"
+    data_file.write_text(
+        json.dumps([{"images": ["s3://default/relative/a.png", "missing.png"]}]),
+        encoding="utf-8",
+    )
+    client = boto3.client(
+        "s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
+    )
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(helpers.boto3, "client", factory)
+
+    with Stubber(client) as stubber:
+        found = {"Bucket": "default", "Key": "relative/a.png"}
+        stubber.add_response("head_object", {"ContentLength": 3}, found)
+        stubber.add_response(
+            "get_object", {"Body": StreamingBody(io.BytesIO(b"img"), 3), "ContentLength": 3}, found
+        )
+        stubber.add_client_error(
+            "head_object",
+            "404",
+            http_status_code=404,
+            expected_params={"Bucket": "default", "Key": "relative/missing.png"},
+        )
+        common.copy_images_to_temp(
+            str(data_file),
+            str(tmp_path / "temp"),
+            bucket="default",
+            object_prefix="relative",
+            provider="s3",
+        )
+        stubber.assert_no_pending_responses()
+
+    fetched, missing = json.loads(data_file.read_text(encoding="utf-8"))[0]["images"]
+    assert Path(fetched).read_bytes() == b"img"
+    assert missing == "missing.png"
+    assert "Could not fetch s3://default/relative/missing.png" in capsys.readouterr().out
+    factory.assert_called_once_with("s3")
+
+
 def test_materialise_media_preserves_refs_on_gcs_failures(monkeypatch, tmp_path, capsys):
     data_file = tmp_path / "data.json"
     original = [{"images": ["gs://bad", "missing.png"]}]
     data_file.write_text(json.dumps(original), encoding="utf-8")
-    monkeypatch.setattr(common.storage, "Client", Mock(side_effect=RuntimeError("no credentials")))
+    monkeypatch.setattr(helpers.storage, "Client", Mock(side_effect=RuntimeError("no credentials")))
 
     with pytest.raises(ValueError, match="must include a bucket and object"):
         common.copy_images_to_temp(

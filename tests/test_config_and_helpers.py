@@ -91,6 +91,29 @@ def test_performance_settings_parse_and_validate(monkeypatch):
         EvalConfig.from_env()
 
 
+@pytest.mark.parametrize(("raw", "expected"), [(None, "gcs"), ("", "gcs"), (" s3 ", "s3")])
+def test_storage_provider_defaults_to_gcs_and_accepts_s3(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("STORAGE_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("STORAGE_PROVIDER", raw)
+
+    config = EvalConfig.from_env()
+
+    assert config.storage_provider == expected
+    EvalConfig(**REMOTE_FIELDS, storage_provider=expected).validate_remote()
+
+
+def test_unknown_storage_provider_fails_remote_validation_but_still_loads(monkeypatch):
+    monkeypatch.setenv("STORAGE_PROVIDER", "azure")
+
+    config = EvalConfig.from_env()
+
+    assert config.storage_provider == "azure"
+    with pytest.raises(ValueError, match="STORAGE_PROVIDER must be 'gcs' or 's3'"):
+        EvalConfig(**REMOTE_FIELDS, storage_provider="azure").validate_remote()
+
+
 def test_evaluation_types_are_trimmed_and_empty_values_removed():
     config = EvalConfig(evaluation_types=" mcq, , generative ")
 

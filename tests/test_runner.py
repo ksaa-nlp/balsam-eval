@@ -65,14 +65,15 @@ def test_materialise_remote_downloads_and_requires_bucket(monkeypatch, tmp_path)
             '{"samples": []}', encoding="utf-8"
         )
     )
-    monkeypatch.setattr(run, "download_pool_file_from_gcs", download)
+    monkeypatch.setattr(run, "download_pool_file", download)
 
-    stem = run._materialise_pool_file("pools/data.json", True, "bucket")
+    stem = run._materialise_pool_file("pools/data.json", True, "bucket", "s3")
 
     download.assert_called_once_with(
         bucket="bucket",
         object_path="pools/data.json",
         dest_path=str(tmp_path / f"{stem}.json"),
+        provider="s3",
     )
     with pytest.raises(ValueError, match="GCLOUD_BUCKET"):
         run._materialise_pool_file("pools/data.json", True, None)
@@ -103,6 +104,7 @@ def test_evaluate_one_file_exports_media_and_runs_job(monkeypatch, tmp_path):
         bucket="media-bucket",
         category_id="fallback",
         media_object_prefix="authoritative-prefix",
+        storage_provider="s3",
     )
 
     result = run._evaluate_one_file(
@@ -123,6 +125,7 @@ def test_evaluate_one_file_exports_media_and_runs_job(monkeypatch, tmp_path):
             str(tmp_path),
             bucket="media-bucket",
             object_prefix="authoritative-prefix",
+            provider="s3",
         )
         for path in expected_splits
     ]
@@ -132,6 +135,7 @@ def test_evaluate_one_file_exports_media_and_runs_job(monkeypatch, tmp_path):
             str(tmp_path),
             bucket="media-bucket",
             object_prefix="authoritative-prefix",
+            provider="s3",
         )
         for path in expected_splits
     ]
@@ -188,6 +192,7 @@ def _remote_config():
 
 def test_run_remote_evaluates_uploads_all_and_finalizes(monkeypatch):
     config = _remote_config()
+    config.storage_provider = "s3"
     monkeypatch.setattr(run.EvalConfig, "from_env", Mock(return_value=config))
     for name in (
         "_setup_logging",
@@ -207,15 +212,15 @@ def test_run_remote_evaluates_uploads_all_and_finalizes(monkeypatch):
     monkeypatch.setattr(run, "_evaluate_one_file", evaluate)
     upload = Mock()
     finalize = Mock(return_value=True)
-    monkeypatch.setattr(run, "upload_result_file_to_gcs", upload)
+    monkeypatch.setattr(run, "upload_result_file", upload)
     monkeypatch.setattr(run, "_try_finalize", finalize)
 
     assert run._run() == 0
     create_model.assert_called_once_with("processed", config.get_model_args("url"), 8)
     assert all(item.kwargs["model"] is model for item in evaluate.call_args_list)
     assert upload.call_args_list == [
-        call(bucket="bucket", local_path="/tmp/one", object_path="results/path/one-result.json"),
-        call(bucket="bucket", local_path="/tmp/two", object_path="results/path/two-result.json"),
+        call(bucket="bucket", local_path="/tmp/one", object_path="results/path/one-result.json", provider="s3"),
+        call(bucket="bucket", local_path="/tmp/two", object_path="results/path/two-result.json", provider="s3"),
     ]
     finalize.assert_called_once_with(config, JobOutcome.SUCCEEDED)
 

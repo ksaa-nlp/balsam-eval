@@ -60,7 +60,8 @@ The runner picks its mode from the env. There is no flag.
 | `CATEGORY`              | remote  | Numeric category id (fallback when the pool file lacks `category`).     |
 | `BENCHMARK_ID`          | remote  | Numeric benchmark id (informational).                                   |
 | `BENCHMARK_VERSION_ID`  | remote  | Numeric benchmark-version id (informational).                           |
-| `GCLOUD_BUCKET`         | remote  | GCS bucket for pool files + result uploads.                             |
+| `STORAGE_PROVIDER`      | remote? | `gcs` (default) or `s3`. S3 uses the default AWS credential chain.      |
+| `GCLOUD_BUCKET`         | remote  | Bucket (GCS or S3) for pool files + result uploads.                     |
 | `MEDIA_OBJECT_PREFIX`   | remote  | Authoritative GCS object prefix allowed for media, e.g. `development`. Backend must provide it. |
 | `RESULTS_PATH`          | remote  | Object-path prefix for result uploads (env-prefix included by backend). |
 | `POOL_FILES`            | remote  | Comma-separated GCS object paths to evaluate (one lm_eval call each).   |
@@ -121,9 +122,9 @@ provider-specific variable where applicable. Provider-specific variables are
 useful when invoking adapters directly. Most ASR adapters accept
 `ASR_LANGUAGE`; provider URL overrides are documented in their modules.
 
-AWS, Hugging Face, and IBM adapters require optional dependencies. Install an
-individual provider with `pip install 'balsam-lm-evaluation[aws]'`,
-`pip install 'balsam-lm-evaluation[huggingface]'`, or
+Hugging Face and IBM adapters require optional dependencies (`boto3`, used by
+the AWS adapters and S3 storage, is a core dependency). Install an individual
+provider with `pip install 'balsam-lm-evaluation[huggingface]'` or
 `pip install 'balsam-lm-evaluation[ibm]'`. Install every adapter dependency with
 `pip install 'balsam-lm-evaluation[all-adapters]'`. With uv, use the equivalent
 `uv sync --extra <name>` command.
