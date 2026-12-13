@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 
+import boto3
 import pytest
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
 
 from decisioneval.remote.config import ConfigError, load_config
 from decisioneval.remote.normalize import DEFAULT_INSTRUCTION, NotMcqPool, normalize_pool
-from decisioneval.remote.storage import LocalStore, StorageError
+from decisioneval.remote.runner import open_store
+from decisioneval.remote.storage import GcsStore, LocalStore, S3Store, StorageError
 
 ITEM = {
     "id": "q-1",
@@ -89,7 +94,7 @@ def test_the_request_config_is_read_from_base64():
     config = load_config({"REQUEST_CONFIG_B64": encoded, "JOB_ID": "42"})
     assert config.request_config == {"url": "https://m"}
     assert config.job_id == "42"
-    assert not config.uses_gcs and not config.reports_outcome
+    assert not config.uses_bucket and not config.reports_outcome
 
 
 def test_a_bucket_without_its_paths_is_a_configuration_error():
@@ -111,11 +116,31 @@ def test_a_bucket_job_without_finalize_credentials_is_a_configuration_error():
         {"REQUEST_CONFIG_B64": "%%%"},
         {"REQUEST_CONFIG": "[1]"},
         {"REQUEST_CONFIG": "{}", "RUN_DEADLINE_S": "-1"},
+        {"REQUEST_CONFIG": "{}", "STORAGE_PROVIDER": "azure"},
     ],
 )
 def test_a_broken_environment_is_a_configuration_error(environ):
     with pytest.raises(ConfigError):
         load_config(environ)
+
+
+@pytest.mark.parametrize("provider, expected", [(None, "gcs"), ("", "gcs"), ("s3", "s3")])
+def test_the_storage_provider_defaults_to_gcs(provider, expected):
+    environ = {"REQUEST_CONFIG": "{}"}
+    if provider is not None:
+        environ["STORAGE_PROVIDER"] = provider
+    assert load_config(environ).storage_provider == expected
+
+
+def test_the_bucket_picks_the_store_and_the_provider_picks_the_cloud(tmp_path):
+    bucket_job = {
+        "REQUEST_CONFIG": "{}", "GCLOUD_BUCKET": "b", "POOL_FILES": "p.json", "RESULTS_PATH": "r",
+        "JOB_ID": "7", "API_HOST": "https://api", "FINALIZE_TOKEN": "t",
+    }
+    assert isinstance(open_store(load_config(bucket_job)), GcsStore)
+    assert isinstance(open_store(load_config({**bucket_job, "STORAGE_PROVIDER": "s3"})), S3Store)
+    local = load_config({"REQUEST_CONFIG": "{}", "STORAGE_PROVIDER": "s3"}, cwd=tmp_path)
+    assert isinstance(open_store(local), LocalStore)
 
 
 # -- local storage -------------------------------------------------------
@@ -129,3 +154,59 @@ def test_local_storage_refuses_to_overwrite_with_if_absent_and_to_escape_its_roo
     assert store.list("a") == ["a/b.json"]
     with pytest.raises(StorageError):
         store.read_bytes("../outside.json")
+
+
+# -- S3 storage ----------------------------------------------------------
+
+
+def _s3_client():
+    return boto3.client("s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+
+
+def test_s3_storage_reads_an_object_and_reports_a_missing_one():
+    client = _s3_client()
+    store = S3Store("b", client=client)
+    with Stubber(client) as stub:
+        stub.add_response("get_object", {"Body": StreamingBody(io.BytesIO(b"1"), 1)}, {"Bucket": "b", "Key": "a.json"})
+        stub.add_client_error(
+            "get_object", "NoSuchKey", http_status_code=404, expected_params={"Bucket": "b", "Key": "gone.json"}
+        )
+        assert store.read_bytes("a.json") == b"1"
+        with pytest.raises(StorageError, match="s3://b/gone.json"):
+            store.read_bytes("gone.json")
+
+
+def test_s3_storage_writes_if_absent_and_returns_false_when_s3_answers_412():
+    client = _s3_client()
+    store = S3Store("b", client=client)
+    plain = {"Bucket": "b", "Key": "c/1.json", "Body": b"1", "ContentType": "application/json"}
+    conditional = {**plain, "IfNoneMatch": "*"}
+    with Stubber(client) as stub:
+        stub.add_response("put_object", {}, plain)
+        stub.add_response("put_object", {}, conditional)
+        stub.add_client_error("put_object", "PreconditionFailed", http_status_code=412, expected_params=conditional)
+        stub.add_client_error("put_object", "AccessDenied", http_status_code=403, expected_params=conditional)
+        assert store.write_bytes("c/1.json", b"1")
+        assert store.write_bytes("c/1.json", b"1", if_absent=True)
+        assert not store.write_bytes("c/1.json", b"1", if_absent=True)
+        with pytest.raises(StorageError, match="s3://b/c/1.json"):
+            store.write_bytes("c/1.json", b"1", if_absent=True)
+
+
+def test_s3_storage_lists_every_page_of_a_prefix():
+    client = _s3_client()
+    store = S3Store("b", client=client)
+    with Stubber(client) as stub:
+        stub.add_response(
+            "list_objects_v2",
+            {"Contents": [{"Key": "r/b.json"}], "IsTruncated": True, "NextContinuationToken": "t"},
+            {"Bucket": "b", "Prefix": "r"},
+        )
+        stub.add_response(
+            "list_objects_v2",
+            {"Contents": [{"Key": "r/a.json"}], "IsTruncated": False},
+            {"Bucket": "b", "Prefix": "r", "ContinuationToken": "t"},
+        )
+        stub.add_response("list_objects_v2", {"KeyCount": 0, "IsTruncated": False}, {"Bucket": "b", "Prefix": "none"})
+        assert store.list("r") == ["r/a.json", "r/b.json"]
+        assert store.list("none") == []

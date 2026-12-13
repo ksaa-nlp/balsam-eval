@@ -27,6 +27,7 @@ class RemoteConfig:
     request_config: Mapping[str, Any]
     pool_files: tuple[str, ...]
     bucket: str | None
+    storage_provider: str
     results_path: str
     api_host: str | None
     finalize_token: str | None
@@ -34,7 +35,7 @@ class RemoteConfig:
     local_root: Path
 
     @property
-    def uses_gcs(self) -> bool:
+    def uses_bucket(self) -> bool:
         return self.bucket is not None
 
     @property
@@ -44,7 +45,10 @@ class RemoteConfig:
 
 def load_config(environ: Mapping[str, str], cwd: Path | None = None) -> RemoteConfig:
     """Parse and validate the environment. Raises `ConfigError` on any problem."""
-    bucket = _optional(environ, "GCLOUD_BUCKET")
+    bucket = _optional(environ, "GCLOUD_BUCKET")  # the bucket name on GCS and S3 alike
+    storage_provider = _optional(environ, "STORAGE_PROVIDER") or "gcs"
+    if storage_provider not in ("gcs", "s3"):
+        raise ConfigError(f"STORAGE_PROVIDER must be 'gcs' or 's3', got {storage_provider!r}")
     pool_files = tuple(
         part.strip() for part in (environ.get("POOL_FILES") or "").split(",") if part.strip()
     )
@@ -73,6 +77,7 @@ def load_config(environ: Mapping[str, str], cwd: Path | None = None) -> RemoteCo
         request_config=_request_config(environ),
         pool_files=pool_files,
         bucket=bucket,
+        storage_provider=storage_provider,
         results_path=results_path or LOCAL_RESULTS_DIR,
         api_host=_optional(environ, "API_HOST"),
         finalize_token=_optional(environ, "FINALIZE_TOKEN"),

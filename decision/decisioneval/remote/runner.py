@@ -24,7 +24,7 @@ from decisioneval.remote.execute import CircuitBroken, RunAborted, execute
 from decisioneval.remote.finalize import FinalizeError, finalize
 from decisioneval.remote.pools import PreparedPools, prepare_pools
 from decisioneval.remote.results import META_FILE, RUN_FILE, meta_document, pool_results
-from decisioneval.remote.storage import GcsStore, LocalStore, ObjectStore, StorageError, join
+from decisioneval.remote.storage import GcsStore, LocalStore, ObjectStore, S3Store, StorageError, join
 from decisioneval.store import build_run, new_run_id, redact_secrets, scrub_key, scrub_logs
 from decisioneval.transforms.worker import TransformWorker
 from decisioneval.transport import ModelClient
@@ -74,7 +74,7 @@ def run_job(
         return failed(f"pool items must have unique ids within a pool; repeated: {', '.join(duplicates[:10])}")
     log.info("adapter %s (%s): %d question(s)", bound.content_hash[:12], mapping_origin(bound), len(questions))
     # Private addresses are reachable only in a local run that asks for it, never in a build.
-    allow_private = not config.uses_gcs and environ.get(ALLOW_PRIVATE_ENV) == "1"
+    allow_private = not config.uses_bucket and environ.get(ALLOW_PRIVATE_ENV) == "1"
     checkpoint = Checkpoint(
         store, config.results_path, bound.content_hash, target=f"{bound.url}\n{bound.model}", key=key
     )
@@ -197,7 +197,9 @@ def _encode(document: Any) -> bytes:
 
 
 def open_store(config: RemoteConfig) -> ObjectStore:
-    return GcsStore(config.bucket) if config.bucket else LocalStore(config.local_root)
+    if not config.bucket:
+        return LocalStore(config.local_root)
+    return S3Store(config.bucket) if config.storage_provider == "s3" else GcsStore(config.bucket)
 
 
 def main(environ: Mapping[str, str] | None = None) -> int:

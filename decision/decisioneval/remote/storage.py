@@ -1,4 +1,4 @@
-"""Object storage as read/write/list; GCS is imported lazily, so a local run never loads it."""
+"""Object storage as read/write/list; GCS and S3 are imported lazily, so a local run never loads them."""
 
 from __future__ import annotations
 
@@ -122,5 +122,54 @@ class GcsStore:
             raise StorageError(f"could not list gs://{self.bucket_name}/{prefix}: {exc}") from exc
 
 
+class S3Store:
+    """One bucket, through boto3 and the default AWS credential chain."""
+
+    def __init__(self, bucket: str, client=None):
+        self.bucket_name = bucket
+        self._client = client
+
+    def _s3(self):
+        if self._client is None:
+            try:
+                import boto3
+            except ImportError as exc:  # pragma: no cover - depends on the install
+                raise StorageError("boto3 is not installed; run `uv sync` in decision/") from exc
+            self._client = boto3.client("s3")
+        return self._client
+
+    def read_bytes(self, path: str) -> bytes:
+        try:
+            return self._s3().get_object(Bucket=self.bucket_name, Key=path)["Body"].read()
+        except Exception as exc:
+            raise StorageError(f"could not read s3://{self.bucket_name}/{path}: {exc}") from exc
+
+    def write_bytes(self, path: str, data: bytes, *, if_absent: bool = False) -> bool:
+        condition = {"IfNoneMatch": "*"} if if_absent else {}
+        try:
+            self._s3().put_object(
+                Bucket=self.bucket_name, Key=path, Body=data, ContentType="application/json", **condition
+            )
+        except Exception as exc:
+            if if_absent and _is_precondition_failure(exc):
+                return False
+            raise StorageError(f"could not write s3://{self.bucket_name}/{path}: {exc}") from exc
+        return True
+
+    def list(self, prefix: str) -> list[str]:
+        try:
+            pages = self._s3().get_paginator("list_objects_v2").paginate(Bucket=self.bucket_name, Prefix=prefix)
+            return sorted(item["Key"] for page in pages for item in page.get("Contents", []))
+        except Exception as exc:
+            raise StorageError(f"could not list s3://{self.bucket_name}/{prefix}: {exc}") from exc
+
+
 def _is_precondition_failure(exc: Exception) -> bool:
-    return getattr(exc, "code", None) == 412 or type(exc).__name__ == "PreconditionFailed"
+    if getattr(exc, "code", None) == 412 or type(exc).__name__ == "PreconditionFailed":
+        return True
+    # botocore's ClientError carries the S3 answer as a dict.
+    response = getattr(exc, "response", None)
+    return isinstance(response, dict) and (
+        response.get("Error", {}).get("Code") == "PreconditionFailed"
+        or response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412
+    )
