@@ -26,6 +26,12 @@ from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
 from src.llm_judger.mcq_llm_judge import MCQLLMJudge
 from src.metrics_registry import BaseMetric, MetricConfig, get_metrics_registry
 from src.metrics.metrics_utils import append_mcq_options_template, clamp_score
+from src.rubric.evaluator import (
+    STATUS_EVALUATED,
+    RubricJudgeItem,
+    get_rubric_evaluator,
+    item_id_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +253,21 @@ def _score_judge_item(item: JudgeItem) -> float:
 
 def compute_llm_judge_aggregation(items: List[JudgeItem]) -> float:
     """Score items once and reuse scores for per-question result export."""
+    rubric = get_rubric_evaluator()
+    if rubric is not None:
+        details = [
+            rubric.details(RubricJudgeItem._make(item))
+            for item in tqdm(items, desc="Rubric judge", unit="sample")
+        ]
+        valid = [d["score"] for d in details if d["status"] == STATUS_EVALUATED]
+        logger.info("Rubric judge evaluated %d of %d samples", len(valid), len(details))
+        if not valid:
+            raise RuntimeError(
+                f"Rubric judge evaluated none of the {len(details)} samples; "
+                f"first reason: {details[0].get('error') if details else 'no samples'}"
+            )
+        return float(mean(valid))
+
     keys = [_judge_cache_key(item) for item in items]
     uncached = [item for item, key in zip(items, keys) if key not in _JUDGE_SCORE_CACHE]
 
@@ -283,6 +304,21 @@ def process_results(doc: Dict[str, Any], results: Any) -> Dict[str, Any]:
         question = f"{instruction}\n{question}"
     mcq_options = doc.get("mcq") or None
     custom_prompt = doc.get("custom_prompt") or None
+    if get_rubric_evaluator() is not None:
+        # The standard custom prompt has a different output contract, so it is
+        # not part of the rubric strategy.
+        return {
+            "llm_as_judge": RubricJudgeItem(
+                question,
+                gold,
+                pred,
+                mcq_options,
+                None,
+                item_id_of(doc),
+                instruction or "",
+                doc.get("input", ""),
+            )
+        }
     return {"llm_as_judge": (question, gold, pred, mcq_options, custom_prompt)}
 
 

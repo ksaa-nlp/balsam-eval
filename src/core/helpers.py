@@ -52,6 +52,12 @@ def download_pool_file_from_gcs(
     logger.info("Downloaded gs://%s/%s -> %s", bucket, object_path, dest_path)
 
 
+def read_text_from_gcs(bucket: str, object_path: str) -> str:
+    """Read a UTF-8 GCS object into memory without writing it to disk."""
+    client = storage.Client()
+    return client.bucket(bucket).blob(object_path).download_as_bytes().decode("utf-8")
+
+
 def upload_result_file_to_gcs(
     bucket: str,
     local_path: str,
