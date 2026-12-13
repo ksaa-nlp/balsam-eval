@@ -14,7 +14,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from statistics import mean, median
-from typing import Any, Dict, List, Literal, Optional, Union, cast
+from typing import Any, Callable, Dict, List, Literal, Optional, Union, cast
 
 import lm_eval.models  # noqa: F401  pylint: disable=unused-import
 from lm_eval.api.instance import Instance
@@ -105,8 +105,15 @@ def call_model_adapter_with_retry(
     max_score: float = 1.0,
     provider: str | None = None,
     max_gen_tokens: int = JUDGE_MAX_GEN_TOKENS,
+    parse_response: Optional[Callable[[str], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Call model adapter with retry logic."""
+    """Call model adapter with retry logic.
+
+    ``parse_response`` replaces the default score/explanation contract. It must
+    raise ``ValueError`` for invalid output, which is retried like any other
+    invalid response.
+    """
+    rejection = ""
 
     for attempt in range(max_retries):
         try:
@@ -178,6 +185,9 @@ def call_model_adapter_with_retry(
 
             # Parse the response
             try:
+                if parse_response is not None:
+                    return parse_response(response_text)
+
                 # Clean the response text
                 raw_text = response_text.strip().replace("```json", "").replace("```", "").strip()
                 parsed = json.loads(raw_text)
@@ -199,6 +209,8 @@ def call_model_adapter_with_retry(
                 logger.warning("Missing keys in parsed output (attempt %d): %s", attempt+1, parsed)
             except (json.JSONDecodeError, ValueError, KeyError) as e:  # pylint: disable=broad-exception-caught
                 logger.warning("JSON parsing or structure error (attempt %d): %s", attempt+1, e)
+                if parse_response is not None:
+                    rejection = f": {e}"
                 logger.debug("Raw response: %s", response_text)
 
         except Exception as e:  # pylint: disable=broad-exception-caught
@@ -211,7 +223,9 @@ def call_model_adapter_with_retry(
             logger.info("Retrying after %d seconds...", wait_time)
             time.sleep(wait_time)
 
-    raise RuntimeError(f"LLM judge: unable to get a valid response after {max_retries} retries")
+    raise RuntimeError(
+        f"LLM judge: unable to get a valid response after {max_retries} retries{rejection}"
+    )
 
 
 class BaseLLMJudge(ABC):

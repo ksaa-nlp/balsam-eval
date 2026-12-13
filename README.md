@@ -64,6 +64,7 @@ The runner picks its mode from the env. There is no flag.
 | `MEDIA_OBJECT_PREFIX`   | remote  | Authoritative GCS object prefix allowed for media, e.g. `development`. Backend must provide it. |
 | `RESULTS_PATH`          | remote  | Object-path prefix for result uploads (env-prefix included by backend). |
 | `POOL_FILES`            | remote  | Comma-separated GCS object paths to evaluate (one lm_eval call each).   |
+| `RUBRIC_CONFIG_PATH`    | no      | Rubric snapshot (GCS object path, or a local path). Unset = standard judge. |
 | `EVALUATION_TYPES`      | remote? | Optional filter; comma-separated.                                       |
 | `MODALITIES`            | remote? | Optional filter; comma-separated.                                       |
 | `JUDGE_MODEL`           | both?   | Comma-separated LLM-judge model ids.                                    |
@@ -258,6 +259,12 @@ or environment variables on shared systems.
 
 For GCS-backed local runs, point `GOOGLE_APPLICATION_CREDENTIALS` at a
 service-account key or run `gcloud auth application-default login` first.
+
+### Optional rubric-based evaluation
+
+`RUBRIC_CONFIG_PATH` switches the `llm_as_judge` metric from the standard judge
+to a rubric-based one. Without it nothing changes. The format, scoring rules and
+result fields are described in [docs/rubric_evaluation.md](docs/rubric_evaluation.md).
 
 ## Cloud Build / Docker
 

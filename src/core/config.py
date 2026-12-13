@@ -41,6 +41,10 @@ class EvalConfig:
     media_object_prefix: Optional[str] = None
     pool_files: list[str] = field(default_factory=list)
 
+    # Rubric snapshot (GCS object path, or a local path for local runs).
+    # Unset means the standard evaluation strategy.
+    rubric_config_path: Optional[str] = None
+
     # Selection filters / metadata
     evaluation_types: Optional[str] = None
     modalities: Optional[str] = None
@@ -75,6 +79,7 @@ class EvalConfig:
             results_path=os.getenv("RESULTS_PATH"),
             media_object_prefix=os.getenv("MEDIA_OBJECT_PREFIX"),
             pool_files=cls._parse_csv_env("POOL_FILES"),
+            rubric_config_path=os.getenv("RUBRIC_CONFIG_PATH", "").strip() or None,
             evaluation_types=os.getenv("EVALUATION_TYPES"),
             modalities=os.getenv("MODALITIES"),
             temperature=os.getenv("TEMPERATURE"),

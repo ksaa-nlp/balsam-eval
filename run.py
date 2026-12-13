@@ -37,6 +37,7 @@ from src.core.common import (
 from src.core.config import EvalConfig
 from src.core.helpers import (
     download_pool_file_from_gcs,
+    read_text_from_gcs,
     upload_result_file_to_gcs,
 )
 from src.db_operations import JobOutcome, finalize_job
@@ -79,6 +80,28 @@ def _create_evaluation_model(
     )
 
     return create_evaluation_model(adapter, model_args, batch_size)
+
+
+def _activate_rubric_strategy(config: EvalConfig) -> None:
+    """Enable rubric judging with the snapshot pinned by the backend."""
+    # pylint: disable=import-outside-toplevel
+    from src.metrics.llm_judge_metric import _get_judge_configs
+    from src.rubric.config import load_rubric_config_text
+    from src.rubric.evaluator import RubricEvaluator, set_rubric_evaluator
+
+    path = config.rubric_config_path or ""
+    if config.is_remote_job():
+        text = read_text_from_gcs(config.bucket or "", path)
+    else:
+        text = Path(path).read_text(encoding="utf-8")
+    rubric = load_rubric_config_text(text)
+    set_rubric_evaluator(RubricEvaluator(rubric, _get_judge_configs()))
+    logger.info(
+        "Rubric-based evaluation enabled (rubric %s, version %d, %d criteria)",
+        rubric.rubric_id,
+        rubric.rubric_version,
+        len(rubric.criteria),
+    )
 
 
 def _setup_logging() -> None:
@@ -201,6 +224,12 @@ def _evaluate_one_file(
     file_stem = _materialise_pool_file(source, is_remote, config.bucket)
 
     dataset = LMHDataset(file_stem, directory=TEMP_DIR)
+    if config.rubric_config_path:
+        from src.rubric.evaluator import (  # pylint: disable=import-outside-toplevel
+            validate_rubric_dataset,
+        )
+
+        validate_rubric_dataset(dataset)
     dataset.export()
 
     # Materialise any referenced media into TEMP_DIR for lm_eval's loader.
@@ -300,6 +329,8 @@ def _run() -> int:
         return 1
 
     configure_ssl_certificates()
+    if config.rubric_config_path:
+        _activate_rubric_strategy(config)
     processed_adapter, processed_base_url = process_adapter_and_url(
         config.adapter, config.base_url
     )

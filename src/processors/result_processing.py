@@ -10,12 +10,17 @@ import logging
 import math
 import os
 from statistics import mean
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 from lm_eval.api.registry import get_aggregation, get_metric_aggregation
 
 from src.metrics_registry import get_metrics_registry
+from src.rubric.evaluator import (
+    STATUS_EVALUATED,
+    RubricJudgeItem,
+    get_rubric_evaluator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +63,10 @@ class ResultProcessor:
                 "Evaluation produced no aggregate metrics; refusing to export result"
             )
         self._add_question_scores(results)
+        rubric_summary = self._rubric_summary(results)
         enriched = {
             **results,
+            **({"evaluation": rubric_summary} if rubric_summary else {}),
             "average_scores": average_scores,
             "category": self.category,
             "task": self.task_id,
@@ -83,6 +90,20 @@ class ResultProcessor:
     # -- score aggregation ----------------------------------------------------
 
     @staticmethod
+    def _rubric_summary(results: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Describe the pinned rubric and coverage; None for standard judging."""
+        rubric = get_rubric_evaluator()
+        if rubric is None:
+            return None
+        return rubric.summary(
+            [
+                sample["evaluation_details"]
+                for task_samples in (results.get("samples") or {}).values()
+                for sample in task_samples
+            ]
+        )
+
+    @staticmethod
     def _add_question_scores(results: Dict[str, Any]) -> None:
         """Calculate each sample's metrics instead of storing only raw inputs."""
         samples = results.get("samples")
@@ -101,6 +122,13 @@ class ResultProcessor:
                         raise RuntimeError(
                             f"Required metric result is missing: {metric_name}"
                         )
+                    rubric = get_rubric_evaluator()
+                    if rubric is not None and metric_name == "llm_as_judge":
+                        details = rubric.details(RubricJudgeItem._make(sample[metric_name]))
+                        sample["evaluation_details"] = details
+                        if details["status"] == STATUS_EVALUATED:
+                            question_scores[metric_name] = details["score"]
+                        continue
                     metric = get_metrics_registry().get(metric_name)
                     aggregation_name = (
                         metric.config.aggregation_name if metric is not None else None
@@ -178,7 +206,12 @@ class ResultProcessor:
 
         for metric_name, scores in collected.items():
             if scores:
-                averaged[metric_name] = round(mean(scores), 4)
+                value = mean(scores)
+                # Rubric scores keep full precision until they are displayed.
+                keep_precision = (
+                    metric_name == "llm_as_judge" and get_rubric_evaluator() is not None
+                )
+                averaged[metric_name] = value if keep_precision else round(value, 4)
         return averaged
 
     # -- payload cleanup ------------------------------------------------------
