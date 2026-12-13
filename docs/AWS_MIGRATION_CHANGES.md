@@ -47,6 +47,7 @@ On AWS the runners run on CodeBuild and their files live in S3. The backend now 
 - Media is downloaded through the active provider's client, created lazily on first use.
 - `copy_images_to_temp` and `copy_audio_to_temp` take `provider`.
 - Error messages no longer say "GCS".
+- `copy_metrics_combined_to_temp` falls back to `src/metrics_combined.py` next to the installed package when the current working directory is not `/app` (CodeBuild `NO_SOURCE` builds and Cloud Build `/workspace` runs execute `/app/run.py` from outside `/app`), matching `copy_multimodal_utils_to_temp`.
 
 **`run.py`** passes `config.storage_provider` to the pool download, the media copies and the result upload, and its docstring describes both build services.
 
@@ -92,7 +93,7 @@ New and updated tests use stubs and fakes; no new test dependency was added:
 
 Results:
 
-- 766 tests pass at the root (755 before).
+- 767 tests pass at the root (755 before).
 - 468 pass and 1 is skipped in `decision/` (460 before).
 - `mypy src` reports the 4 errors that already existed in `src/adapters/chat/anthropic.py`.
 

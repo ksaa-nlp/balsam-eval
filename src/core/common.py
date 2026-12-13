@@ -168,8 +168,12 @@ def copy_metrics_combined_to_temp(temp_dir: str = ".temp") -> str | None:
     """
     metrics_src = "src/metrics_combined.py"
     metrics_dst = os.path.join(temp_dir, "src.metrics_combined.py")
+    source_candidates = [
+        metrics_src,
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "metrics_combined.py"),
+    ]
 
-    if os.path.exists(metrics_src):
+    if any(os.path.exists(candidate) for candidate in source_candidates):
         os.makedirs(temp_dir, exist_ok=True)
         proxy_content = (
             "import sys\n"

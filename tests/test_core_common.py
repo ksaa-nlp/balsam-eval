@@ -62,6 +62,21 @@ def test_copy_metrics_combined_returns_none_when_source_missing(monkeypatch, tmp
     assert common.copy_metrics_combined_to_temp(str(tmp_path)) is None
 
 
+def test_copy_metrics_combined_finds_packaged_source_outside_cwd(monkeypatch, tmp_path):
+    pkg = tmp_path / "pkg"
+    (pkg / "core").mkdir(parents=True)
+    (pkg / "metrics_combined.py").write_text("CURRENT_COMBINED_FUNCTION = None\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(common, "__file__", str(pkg / "core" / "common.py"))
+
+    destination = common.copy_metrics_combined_to_temp(str(work / "temp"))
+
+    assert destination == str(work / "temp" / "src.metrics_combined.py")
+    assert Path(destination).is_file()
+
+
 @pytest.mark.parametrize(
     ("reference", "expected"),
     [
