@@ -222,11 +222,17 @@ def test_fuzzy_processing_resolves_mcq_labels_and_empty_results():
 
 
 def test_accuracy_metric_class_adds_mcq_template_and_generation_settings():
+    from lm_eval.utils import apply_template
+
     metric = AccuracyMetric(MetricConfig(name="accuracy"))
 
     template = metric.get_doc_to_text("{{ input }}")
-    assert template.startswith("{{ input }}\n{% if mcq %}")
+    assert template.startswith("{{ input }}{% if mcq is defined and mcq %}")
     assert "ABCDEFGHIJKLMNOPQRSTUVWXYZ" in template
+    assert apply_template(template, {"input": "Choose A or B"}) == "Choose A or B"
+    assert apply_template(template, {"input": "Q?", "mcq": ["alpha", "beta"]}) == (
+        "Q?\n\nالخيارات:\nA. alpha\nB. beta\n"
+    )
     assert metric.get_generation_kwargs() == {"do_sample": False, "until": []}
 
 

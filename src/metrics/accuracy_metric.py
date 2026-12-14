@@ -10,7 +10,7 @@ from lm_eval.api import registry as le_registry
 from lm_eval.api.registry import register_aggregation, register_metric
 
 from src.metrics_registry import BaseMetric, MetricConfig, get_metrics_registry
-from src.metrics.metrics_utils import clamp_score
+from src.metrics.metrics_utils import append_mcq_options_template, clamp_score
 
 logger = logging.getLogger(__name__)
 
@@ -336,15 +336,7 @@ class AccuracyMetric(BaseMetric):
         Returns:
             Template with labeled choices when the document contains MCQ options
         """
-        return (
-            f"{original_doc_to_text}\n"
-            "{% if mcq %}\n"
-            "الخيارات:\n"
-            "{% for option in mcq %}"
-            '{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] }}. {{ option }}\n'
-            "{% endfor %}"
-            "{% endif %}"
-        )
+        return append_mcq_options_template(original_doc_to_text)
 
     def get_generation_kwargs(self) -> Dict[str, Any]:
         """Get generation kwargs for accuracy metric.
