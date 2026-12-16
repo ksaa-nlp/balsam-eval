@@ -247,8 +247,127 @@ def test_run_reports_no_files_and_evaluation_failure(monkeypatch):
     finalize.reset_mock()
     assert run._run() == 1
     finalize.assert_called_once_with(
-        config, JobOutcome.FAILED, "bad.json: broken"
+        config, JobOutcome.FAILED, "bad.json: broken", ["bad.json"]
     )
+
+
+def test_run_keeps_evaluating_and_uploading_after_one_file_fails(monkeypatch):
+    """EVAL-002: one failing dataset must not discard the files that scored."""
+    config = _remote_config()
+    config.pool_files = ["cat/ok-1.json", "cat/bad.json", "cat/ok-2.json"]
+    monkeypatch.setattr(run.EvalConfig, "from_env", Mock(return_value=config))
+    for name in (
+        "_setup_logging",
+        "setup_directories",
+        "copy_multimodal_utils_to_temp",
+        "copy_metrics_combined_to_temp",
+        "set_api_key_for_adapter",
+        "_log_job_start",
+        "_log_job_end",
+    ):
+        monkeypatch.setattr(run, name, Mock())
+    monkeypatch.setattr(run, "process_adapter_and_url", Mock(return_value=("p", "https://x")))
+    monkeypatch.setattr(run, "_create_evaluation_model", Mock(return_value=Mock()))
+    evaluate = Mock(
+        side_effect=[
+            ("/tmp/1", "ok-1.json"),
+            KeyError("'mcq' is undefined"),
+            ("/tmp/2", "ok-2.json"),
+        ]
+    )
+    monkeypatch.setattr(run, "_evaluate_one_file", evaluate)
+    upload = Mock()
+    finalize = Mock(return_value=True)
+    monkeypatch.setattr(run, "upload_result_file_to_gcs", upload)
+    monkeypatch.setattr(run, "_try_finalize", finalize)
+
+    assert run._run() == 1
+    assert evaluate.call_count == 3
+    assert [c.kwargs["object_path"] for c in upload.call_args_list] == [
+        "results/path/ok-1.json",
+        "results/path/ok-2.json",
+    ]
+    finalize.assert_called_once()
+    args = finalize.call_args.args
+    assert args[1] is JobOutcome.FAILED
+    assert args[2].startswith("1 of 3 pool files failed. bad.json: ")
+    assert "cat/" not in args[2]
+    assert args[3] == ["cat/bad.json"]
+
+
+def test_run_refuses_private_base_url_in_remote_mode(monkeypatch):
+    """NCA-EV-004: a user BASE_URL must not reach metadata/private hosts."""
+    config = _remote_config()
+    config.base_url = "http://169.254.169.254/computeMetadata/v1"
+    monkeypatch.setattr(run.EvalConfig, "from_env", Mock(return_value=config))
+    for name in (
+        "_setup_logging",
+        "setup_directories",
+        "copy_multimodal_utils_to_temp",
+        "copy_metrics_combined_to_temp",
+        "set_api_key_for_adapter",
+    ):
+        monkeypatch.setattr(run, name, Mock())
+    create_model = Mock()
+    monkeypatch.setattr(run, "_create_evaluation_model", create_model)
+
+    with pytest.raises(ValueError, match="BASE_URL address 169.254.169.254 is not public"):
+        run._run()
+    create_model.assert_not_called()
+
+    monkeypatch.setenv("EVAL_EGRESS_ALLOW_PRIVATE", "1")
+    monkeypatch.setattr(run, "resolve_pool_files", Mock(return_value=[]))
+    monkeypatch.setattr(run, "_try_finalize", Mock(return_value=True))
+    monkeypatch.setattr(run, "_log_job_start", Mock())
+    assert run._run() == 1  # past the guard; fails only for lack of files
+
+
+def test_try_finalize_skips_when_backend_coordinates_are_missing(monkeypatch):
+    """EV-S-002: never build '/evaluation-jobs//finalize' from empty values."""
+    finalize = Mock()
+    monkeypatch.setattr(run, "finalize_job", finalize)
+
+    assert run._try_finalize(EvalConfig(bucket="b"), JobOutcome.FAILED, "x")
+    assert run._try_finalize(
+        EvalConfig(api_host="https://api.example", job_id="1"), JobOutcome.FAILED
+    )
+    finalize.assert_not_called()
+
+
+def test_try_finalize_redacts_secrets_from_error(monkeypatch):
+    """NCA-EV-007: provider errors can echo the user's key."""
+    monkeypatch.setenv("API_KEY", "sk-live-0123456789abcdef")
+    finalize = Mock()
+    monkeypatch.setattr(run, "finalize_job", finalize)
+    config = EvalConfig(api_host="https://api.example", finalize_token="tok", job_id="7")
+
+    run._try_finalize(
+        config,
+        JobOutcome.FAILED,
+        "401 for https://u:pw@h/v1?api-key=sk-live-0123456789abcdef",
+        ["a.json"],
+    )
+
+    error = finalize.call_args.kwargs["error"]
+    assert "sk-live-0123456789abcdef" not in error
+    assert "u:pw@" not in error
+    assert finalize.call_args.kwargs["failed_pool_files"] == ["a.json"]
+
+
+def test_setup_logging_routes_src_loggers_and_redacts(monkeypatch, capsys):
+    """EV-S-008: INFO from src.* modules reaches stdout, with secrets redacted."""
+    monkeypatch.setenv("API_KEY", "secret-key-123456789")
+    run._setup_logging()
+    run._setup_logging()  # idempotent: one handler only
+
+    import logging
+
+    logging.getLogger("src.adapters.chat.example").info("calling with secret-key-123456789")
+
+    out = capsys.readouterr().out
+    assert out.count("calling with") == 1
+    assert "src.adapters.chat.example - INFO - calling with [REDACTED]" in out
+    assert "secret-key-123456789" not in out
 
 
 def test_main_exits_with_run_code_and_reports_crash(monkeypatch):

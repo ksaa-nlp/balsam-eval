@@ -8,8 +8,10 @@ The runner is launched in two ways:
   a per-job JWT (scope=``finalize``, ~1-week TTL) the runner sends back as a
   Bearer token when calling ``POST /evaluation-jobs/:id/finalize``.
 * Local: only ``MODEL`` / ``ADAPTER`` (and optionally ``BASE_URL`` / ``API_KEY``)
-  are needed. Input files are discovered from the ``.tasks/`` directory and
-  result JSONs are written to ``.results/`` — no network calls are made.
+  are needed. Input files are the local paths in ``POOL_FILES`` (set by the
+  ``balsam-eval FILE...`` CLI) or are discovered from the ``.tasks/``
+  directory; result JSONs are written to ``.results/`` and no backend calls
+  are made.
 """
 
 import os
@@ -116,7 +118,11 @@ class EvalConfig:
         return value
 
     def is_remote_job(self) -> bool:
-        """True when any remote-job configuration has been supplied."""
+        """True when any backend / GCS coordinate has been supplied.
+
+        ``POOL_FILES`` alone does not make a run remote: the CLI
+        (``balsam-eval FILE...``) passes local file paths through it.
+        """
         return any(
             (
                 self.api_host,
@@ -124,7 +130,6 @@ class EvalConfig:
                 self.job_id,
                 self.bucket,
                 self.results_path,
-                self.pool_files,
             )
         )
 

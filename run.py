@@ -8,8 +8,14 @@ single result JSON tagged with its category and task.
   is uploaded back to ``gs://${GCLOUD_BUCKET}/${RESULTS_PATH}/<file>.json``.
   The runner finalises the job by posting to
   ``POST {API_HOST}/evaluation-jobs/{JOB_ID}/finalize``.
-* **Local mode**: ``POOL_FILES`` is unset, so JSON files in ``.tasks/`` are
-  picked up instead. No status calls are made; results stay in ``.results/``.
+* **Local mode**: no backend/GCS coordinates are set. ``POOL_FILES`` (set by
+  the ``balsam-eval FILE...`` CLI) lists local files; when it is unset, JSON
+  files in ``.tasks/`` are picked up instead. No status calls are made;
+  results stay in ``.results/``.
+
+A failing pool file does not stop the job: the remaining files are still
+evaluated and their results uploaded, and the job is finalized as failed with
+the list of failed files.
 """
 
 import hashlib
@@ -35,6 +41,8 @@ from src.core.common import (
     setup_directories,
 )
 from src.core.config import EvalConfig
+from src.core.egress import guard_url
+from src.core.redaction import SecretRedactionFilter, redact
 from src.core.helpers import (
     download_pool_file_from_gcs,
     upload_result_file_to_gcs,
@@ -46,8 +54,12 @@ TEMP_DIR = ".temp"
 TASKS_DIR = ".tasks"
 RESULTS_DIR = ".results"
 
-logger = logging.getLogger(__name__)
+# Fixed name so log queries match whether started as ``python run.py`` or via the CLI.
+logger = logging.getLogger("balsam.run")
 logger.setLevel(logging.INFO)
+
+_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+_NOISY_LOGGERS = ("httpx", "httpcore", "urllib3", "openai", "google", "filelock")
 
 
 def process_adapter_and_url(
@@ -82,11 +94,21 @@ def _create_evaluation_model(
 
 
 def _setup_logging() -> None:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-    )
-    logger.addHandler(handler)
+    """Send INFO logs from every module (``src.*`` included) to stdout.
+
+    The handler sits on the root logger so adapter, metric and storage logs
+    reach Cloud Build, and it redacts API keys / tokens from every record.
+    """
+    root = logging.getLogger()
+    if not any(getattr(h, "_balsam_handler", False) for h in root.handlers):
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        handler.addFilter(SecretRedactionFilter())
+        setattr(handler, "_balsam_handler", True)
+        root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    for name in _NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def _log_job_start(config: EvalConfig, sources: list[str]) -> None:
@@ -144,7 +166,7 @@ def _slugify_source(source: str) -> str:
     while still keeping a human-readable suffix.
     """
     stem = Path(source).stem or "pool-file"
-    digest = hashlib.sha1(source.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha1(source.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     return f"{stem}-{digest}"
 
 
@@ -244,7 +266,12 @@ def _evaluate_one_file(
     return job(), result_filename
 
 
-def _try_finalize(config: EvalConfig, outcome: JobOutcome, error: Optional[str] = None) -> bool:
+def _try_finalize(
+    config: EvalConfig,
+    outcome: JobOutcome,
+    error: Optional[str] = None,
+    failed_pool_files: Optional[list[str]] = None,
+) -> bool:
     """Best-effort POST to ``/evaluation-jobs/:id/finalize``.
 
     Swallows failures so backend availability never determines process status.
@@ -252,16 +279,25 @@ def _try_finalize(config: EvalConfig, outcome: JobOutcome, error: Optional[str] 
     if not config.is_remote_job():
         return True
     api_host = config.api_host or ""
+    if not (api_host and config.job_id and config.finalize_token):
+        logger.warning(
+            "Skipping finalize call: API_HOST, JOB_ID and FINALIZE_TOKEN are all required"
+        )
+        return True
     if "localhost" in api_host or "127.0.0.1" in api_host:
         logger.info("Skipping finalize call: API_HOST points at localhost (%s)", api_host)
         return True
+    if not api_host.lower().startswith("https://"):
+        logger.warning("API_HOST is not https; the finalize token is sent in cleartext")
     try:
         finalize_job(
-            api_host=config.api_host or "",
+            api_host=api_host,
             finalize_token=config.finalize_token or "",
             job_id=config.job_id or "",
             outcome=outcome,
-            error=(error or None) and (error or "")[:4000],
+            # Redact before cutting, so a cut can't leave half a key behind.
+            error=redact(error)[:4000] if error else None,
+            failed_pool_files=failed_pool_files,
         )
         return True
     except Exception as finalize_exc:  # pylint: disable=broad-exception-caught
@@ -287,6 +323,8 @@ def _run() -> int:
     is_remote = config.is_remote_job()
     if is_remote:
         config.validate_remote()
+        # User-supplied endpoint: refuse metadata/private/loopback targets (SSRF).
+        guard_url(config.base_url, what="BASE_URL")
     else:
         config.validate_local()
 
@@ -308,6 +346,7 @@ def _run() -> int:
         processed_adapter, model_args, config.batch_size
     )
 
+    failures: list[tuple[str, str]] = []
     for source in pool_files:
         logger.info("--- Evaluating: %s ---", source)
         try:
@@ -327,15 +366,32 @@ def _run() -> int:
                 )
             logger.info("Completed: %s", source)
         except Exception as exc:  # pylint: disable=broad-exception-caught
+            # Keep going: one bad dataset must not discard the files that score.
             logger.error("Failed to evaluate %s: %s", source, exc)
             logger.error("Traceback:\n%s", traceback.format_exc())
-            _log_job_end(False)
-            _try_finalize(config, JobOutcome.FAILED, f"{source}: {exc}")
-            return 1
+            failures.append((source, str(exc)))
+
+    if failures:
+        _log_job_end(False)
+        _try_finalize(
+            config,
+            JobOutcome.FAILED,
+            _failure_message(failures, len(pool_files)),
+            [source for source, _ in failures],
+        )
+        return 1
 
     _log_job_end(True)
     _try_finalize(config, JobOutcome.SUCCEEDED)
     return 0
+
+
+def _failure_message(failures: list[tuple[str, str]], total: int) -> str:
+    """Summarise failed pool files by basename (no internal bucket paths)."""
+    parts = [f"{os.path.basename(source) or source}: {error}" for source, error in failures]
+    if len(failures) == 1 and total == 1:
+        return parts[0]
+    return f"{len(failures)} of {total} pool files failed. " + "; ".join(parts)
 
 
 def main() -> None:
