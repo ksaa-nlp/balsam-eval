@@ -1,0 +1,86 @@
+name: CI
+
+# Lint, type check, tests and dependency audit for both packages (NCA-EV-006).
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.13"  # same as the runner image (python:3.13-slim)
+  UV_FROZEN: "1"
+
+jobs:
+  runner:
+    name: runner (lint, types, tests, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.16"
+          enable-cache: true
+      - name: Install
+        run: uv sync --all-extras --group dev
+      - name: Ruff
+        run: uv run ruff check src run.py tests
+      - name: Mypy
+        run: uv run mypy src run.py
+      - name: Pyright
+        run: uv run pyright
+      - name: Tests
+        run: uv run pytest -q --cov=src
+      - name: Dependency audit (runtime + extras)
+        run: |
+          uv export --all-extras --no-dev --no-hashes --no-emit-project > /tmp/requirements.txt
+          # PYSEC-2026-1939 (sqlitedict, no fixed release): pulled in by lm-eval for its
+          # request cache, which the runner never enables (no use_cache/cache_requests).
+          uv run pip-audit -r /tmp/requirements.txt --disable-pip --no-deps --strict \
+            --ignore-vuln PYSEC-2026-1939
+
+  decision:
+    name: decision runner (tests, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: decision
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.16"
+          enable-cache: true
+      - name: Install
+        run: uv sync --group dev
+      - name: Tests
+        run: uv run pytest -q
+      - name: Dependency audit
+        run: |
+          uv export --no-dev --no-hashes --no-emit-project > /tmp/requirements.txt
+          uvx pip-audit@2.10.1 -r /tmp/requirements.txt --disable-pip --no-deps --strict
+
+  image:
+    name: runner image builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build -t balsam-eval:ci .
+      - name: Runs as non-root
+        run: test "$(docker run --rm --entrypoint id balsam-eval:ci -u)" != "0"
