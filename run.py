@@ -292,6 +292,8 @@ def _try_finalize(
     outcome: JobOutcome,
     error: Optional[str] = None,
     failed_pool_files: Optional[list[str]] = None,
+    code: Optional[str] = None,
+    total_pool_files: Optional[int] = None,
 ) -> bool:
     """Best-effort POST to ``/evaluation-jobs/:id/finalize``.
 
@@ -319,6 +321,8 @@ def _try_finalize(
             # Redact before cutting, so a cut can't leave half a key behind.
             error=redact(error)[:4000] if error else None,
             failed_pool_files=failed_pool_files,
+            code=code,
+            total_pool_files=total_pool_files,
         )
         return True
     except Exception as finalize_exc:  # pylint: disable=broad-exception-caught
@@ -400,12 +404,18 @@ def _run() -> int:
             JobOutcome.FAILED,
             _failure_message(failures, len(pool_files)),
             [source for source, _ in failures],
+            # A stable code + counts so the UI can show a translated message.
+            code=PARTIAL_POOL_FAILURE_CODE if len(pool_files) > 1 else None,
+            total_pool_files=len(pool_files),
         )
         return 1
 
     _log_job_end(True)
     _try_finalize(config, JobOutcome.SUCCEEDED)
     return 0
+
+
+PARTIAL_POOL_FAILURE_CODE = "EVALUATION_PARTIAL_POOL_FAILURE"
 
 
 def _failure_message(failures: list[tuple[str, str]], total: int) -> str:

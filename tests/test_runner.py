@@ -246,8 +246,14 @@ def test_run_reports_no_files_and_evaluation_failure(monkeypatch):
     monkeypatch.setattr(run, "_evaluate_one_file", Mock(side_effect=ValueError("broken")))
     finalize.reset_mock()
     assert run._run() == 1
+    # A single-file job keeps its specific runner error: no partial-failure code.
     finalize.assert_called_once_with(
-        config, JobOutcome.FAILED, "bad.json: broken", ["bad.json"]
+        config,
+        JobOutcome.FAILED,
+        "bad.json: broken",
+        ["bad.json"],
+        code=None,
+        total_pool_files=1,
     )
 
 
@@ -293,6 +299,9 @@ def test_run_keeps_evaluating_and_uploading_after_one_file_fails(monkeypatch):
     assert args[2].startswith("1 of 3 pool files failed. bad.json: ")
     assert "cat/" not in args[2]
     assert args[3] == ["cat/bad.json"]
+    # P3R-R2: a stable code and the total let the UI translate the message.
+    assert finalize.call_args.kwargs["code"] == "EVALUATION_PARTIAL_POOL_FAILURE"
+    assert finalize.call_args.kwargs["total_pool_files"] == 3
 
 
 def test_run_refuses_private_base_url_in_remote_mode(monkeypatch):
