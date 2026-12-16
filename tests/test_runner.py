@@ -388,3 +388,41 @@ def test_main_exits_with_run_code_and_reports_crash(monkeypatch):
     finalize.assert_called_once_with(
         config, JobOutcome.FAILED, "runner crashed: boom"
     )
+
+
+def test_ensure_writable_workdir_keeps_writable_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert run.ensure_writable_workdir() == tmp_path
+    assert run.Path.cwd() == tmp_path
+
+
+def test_ensure_writable_workdir_moves_off_read_only_cwd(tmp_path, monkeypatch):
+    """P3R-001: Cloud Build's root-owned /workspace vs the non-root runner."""
+    read_only = tmp_path / "workspace"
+    read_only.mkdir()
+    scratch = tmp_path / "scratch"
+    monkeypatch.chdir(read_only)
+    monkeypatch.setenv("EVAL_WORK_DIR", str(scratch))
+    real_access = run.os.access
+    monkeypatch.setattr(
+        run.os,
+        "access",
+        lambda path, mode: (
+            False if run.Path(path) == read_only else real_access(path, mode)
+        ),
+    )
+    assert run.ensure_writable_workdir() == scratch
+    assert run.Path.cwd() == scratch
+    assert scratch.is_dir()
+
+
+def test_ensure_writable_workdir_falls_back_to_temp_dir(tmp_path, monkeypatch):
+    read_only = tmp_path / "workspace"
+    read_only.mkdir()
+    monkeypatch.chdir(read_only)
+    monkeypatch.delenv("EVAL_WORK_DIR", raising=False)
+    monkeypatch.setattr(run.os, "access", lambda path, mode: False)
+    target = run.ensure_writable_workdir()
+    assert target != read_only
+    assert target.name.startswith("balsam-eval-")
+    assert run.Path.cwd() == target

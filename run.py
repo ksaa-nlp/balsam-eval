@@ -24,6 +24,7 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -109,6 +110,26 @@ def _setup_logging() -> None:
     root.setLevel(logging.INFO)
     for name in _NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def ensure_writable_workdir() -> Path:
+    """Move to a writable scratch directory when the current one is read-only.
+
+    Cloud Build starts every step in ``/workspace``, which is owned by root,
+    while the runner image runs as an unprivileged user (NCA-EV-005). The
+    runner keeps its scratch data (``.temp/``, ``.results/``) relative to the
+    working directory, so it switches to ``EVAL_WORK_DIR`` or a private temp
+    directory instead of crashing with ``Permission denied: '.temp'``.
+    Remote jobs read inputs from GCS, so no relative input path is affected.
+    """
+    cwd = Path.cwd()
+    if os.access(cwd, os.W_OK):
+        return cwd
+    target = os.environ.get("EVAL_WORK_DIR") or tempfile.mkdtemp(prefix="balsam-eval-")
+    Path(target).mkdir(parents=True, exist_ok=True)
+    os.chdir(target)
+    logger.info("Working directory %s is not writable; using %s", cwd, target)
+    return Path(target)
 
 
 def _log_job_start(config: EvalConfig, sources: list[str]) -> None:
@@ -313,6 +334,7 @@ def _run() -> int:
     back to the backend via ``finalize``.
     """
     _setup_logging()
+    ensure_writable_workdir()
     setup_directories(TEMP_DIR, RESULTS_DIR)
     copy_multimodal_utils_to_temp(TEMP_DIR)
     copy_metrics_combined_to_temp(TEMP_DIR)
