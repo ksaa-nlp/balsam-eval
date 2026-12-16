@@ -1,9 +1,9 @@
 [project]
 name = "balsam-lm-evaluation"
 version = "1.0.0"
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.13,<3.14"
 dependencies = [
-    "certifi~=2026.7.22",
+    "certifi>=2026.10.18",
     "evaluate~=0.4.6",
     "google-cloud-speech~=2.40.0",
     "google-cloud-storage~=3.13.1",
@@ -14,7 +14,7 @@ dependencies = [
     "lm-eval[api]~=0.4.12",
     "numpy>=2.5.2,<2.6",
     "openai~=3.3.1",
-    "pillow~=12.3.0",
+    "pillow~=13.0",
     "pyarabic~=0.6.15",
     "python-dotenv~=1.2.3",
     "pyyaml~=6.0.3",
@@ -48,11 +48,13 @@ dev = [
     "pylint[spelling]~=4.0.7",
     "pytest~=9.1.1",
     "pytest-cov~=7.1.0",
-    "pyright~=1.1.411",
+    "pyright[nodejs]~=1.1.411",
     "types-pyyaml~=6.0.12.20260815",
     "types-tqdm~=4.70.0.20260805",
     "types-requests~=2.33.0.20260712",
     "hypothesis~=6.165.10",
+    "ruff~=0.17.7",
+    "pip-audit~=2.10.1",
 ]
 
 [build-system]
@@ -69,6 +71,9 @@ packages = ["src"]
 pythonpath = [".", "src/"]
 testpaths = ["tests"]
 addopts = "--strict-markers --strict-config"
+markers = [
+    "e2e: hermetic end-to-end run of the real runner against an in-process HTTP fake",
+]
 
 [tool.coverage.run]
 source = ["src"]
@@ -79,7 +84,7 @@ show_missing = true
 skip_covered = true
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
@@ -102,7 +107,7 @@ module = [
 ignore_missing_imports = true
 
 [tool.pyright]
-pythonVersion = "3.12"
+pythonVersion = "3.13"
 include = ["src"]
 exclude = [
     "**/node_modules",
@@ -117,6 +122,32 @@ exclude = [
 ]
 reportMissingImports = "warning"
 reportMissingTypeStubs = false
+
+[tool.ruff]
+target-version = "py313"
+extend-exclude = ["ignores", ".history", ".tasks*", ".temp", ".results", "decision"]
+
+[tool.ruff.lint]
+# Correctness and security rules only. Typing-syntax modernisation (UP), import
+# order (I) and line length stay with pylint/review, so the codebase is not
+# mass-reformatted.
+select = [
+    "F",        # pyflakes: undefined names, unused imports/variables
+    "E4", "E7", "E9",  # import/statement errors, syntax errors
+    "B",        # bugbear: likely bugs
+    "PLE",      # pylint errors
+    "PLW1510",  # subprocess.run without check
+    "PLR0124",  # comparison with itself
+    "S102", "S307", "S506", "S602", "S604", "S605", "S701",  # exec/eval/yaml.load/shell/jinja autoescape
+    "S110",     # try/except/pass
+]
+ignore = [
+    "B009", "B010",  # getattr/setattr with a constant: used on purpose around untyped lm-eval objects
+    "B905",          # zip() without strict=: inputs are equal-length by construction
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B011", "B017"]
 
 [tool.pylint.master]
 ignore = [".venv",".history",".mypy_cache","build","dist","__pycache__",".pytest_cache",".vscode",".idea",".git",".github",".balsam_eval_cache",".balsam_eval_logs",".balsam_eval_results",".temp","ignores","tests","_api_models.temp.py"]
