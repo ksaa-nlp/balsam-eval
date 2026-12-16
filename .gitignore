@@ -44,6 +44,11 @@ cover/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+# Database dumps and backup scripts must never be committed (NCA-EV-002)
+*.sql
+*.dump
+*backup*.py
+*buckup*.py
 instance/
 .webassets-cache
 .scrapy

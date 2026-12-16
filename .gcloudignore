@@ -118,6 +118,10 @@ scripts/datasets/
 scripts/datasets/**
 .results_old
 tasks
+# Local datasets and results (NCA-EV-012)
+.tasks
+.tasks*/
+.results/
 
 # CI/CD files (unless needed)
 .github/
