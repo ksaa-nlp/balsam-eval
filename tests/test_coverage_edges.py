@@ -170,9 +170,25 @@ def test_accuracy_metric_class_adds_mcq_template_and_generation_settings():
     metric = AccuracyMetric(MetricConfig(name="accuracy"))
 
     template = metric.get_doc_to_text("{{ input }}")
-    assert template.startswith("{{ input }}\n{% if mcq %}")
+    assert template.startswith("{{ input }}\n{% if mcq is defined and mcq %}")
     assert "ABCDEFGHIJKLMNOPQRSTUVWXYZ" in template
     assert metric.get_generation_kwargs() == {"do_sample": False, "until": []}
+
+
+def test_accuracy_template_renders_generative_docs_without_mcq_under_strict_undefined():
+    """EVAL-001: fill-in-the-blank items have no ``mcq`` column at all."""
+    from lm_eval import utils as lm_utils
+
+    template = AccuracyMetric(MetricConfig(name="accuracy")).get_doc_to_text(
+        "{{instruction}}\n{{input}}"
+    )
+
+    generative = lm_utils.apply_template(template, {"instruction": "املأ", "input": "نص"})
+    assert generative == "املأ\nنص\n"
+    mcq = lm_utils.apply_template(
+        template, {"instruction": "i", "input": "q", "mcq": ["x", "y"]}
+    )
+    assert "A. x\nB. y\n" in mcq
 
 
 def test_asr_unparseable_double_quoted_prediction_strips_outer_quotes():

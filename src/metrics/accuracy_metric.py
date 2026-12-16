@@ -334,11 +334,14 @@ class AccuracyMetric(BaseMetric):
             original_doc_to_text: Original doc_to_text template
 
         Returns:
-            Template with labeled choices when the document contains MCQ options
+            Template with labeled choices when the document contains MCQ options.
+            ``mcq is defined`` is required: lm-eval renders with StrictUndefined
+            and generative datasets (e.g. fill-in-the-blank) have no ``mcq``
+            column at all (EVAL-001).
         """
         return (
             f"{original_doc_to_text}\n"
-            "{% if mcq %}\n"
+            "{% if mcq is defined and mcq %}\n"
             "الخيارات:\n"
             "{% for option in mcq %}"
             '{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] }}. {{ option }}\n'
