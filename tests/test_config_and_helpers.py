@@ -100,7 +100,9 @@ def test_evaluation_types_are_trimmed_and_empty_values_removed():
 def test_remote_detection_uses_any_remote_coordinate():
     assert not EvalConfig(model_name="m", adapter="a").is_remote_job()
     assert EvalConfig(job_id="1").is_remote_job()
-    assert EvalConfig(pool_files=["pool.json"]).is_remote_job()
+    # POOL_FILES alone is the CLI's local file list, not a remote job (EV-S-001).
+    assert not EvalConfig(pool_files=["pool.json"]).is_remote_job()
+    assert EvalConfig(bucket="b", pool_files=["pool.json"]).is_remote_job()
 
 
 def test_normalize_string_normalizes_and_makes_path_safe():

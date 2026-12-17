@@ -101,6 +101,46 @@ def test_finalize_job_includes_failed_error(monkeypatch):
     }
 
 
+def test_finalize_job_sends_partial_failure_code_and_counts(monkeypatch):
+    request = Mock(return_value=response())
+    monkeypatch.setattr(db, "_request_with_retry", request)
+
+    finalize_job(
+        api_host="https://backend.example",
+        finalize_token="secret",
+        job_id="42",
+        outcome=JobOutcome.FAILED,
+        error="1 of 2 pool files failed. b.json: boom",
+        failed_pool_files=["env/b.json"],
+        code="EVALUATION_PARTIAL_POOL_FAILURE",
+        total_pool_files=2,
+    )
+
+    assert request.call_args.kwargs["json_data"] == {
+        "outcome": "failed",
+        "error": "1 of 2 pool files failed. b.json: boom",
+        "failed_pool_files": ["env/b.json"],
+        "total_pool_files": 2,
+        "code": "EVALUATION_PARTIAL_POOL_FAILURE",
+    }
+
+
+def test_finalize_job_never_sends_failure_fields_on_success(monkeypatch):
+    request = Mock(return_value=response())
+    monkeypatch.setattr(db, "_request_with_retry", request)
+
+    finalize_job(
+        api_host="https://backend.example",
+        finalize_token="secret",
+        job_id="42",
+        outcome=JobOutcome.SUCCEEDED,
+        code="EVALUATION_PARTIAL_POOL_FAILURE",
+        total_pool_files=2,
+    )
+
+    assert request.call_args.kwargs["json_data"] == {"outcome": "succeeded"}
+
+
 def test_finalize_job_raises_with_truncated_response_body(monkeypatch):
     monkeypatch.setattr(db, "_request_with_retry", Mock(return_value=response(400, "x" * 600)))
 

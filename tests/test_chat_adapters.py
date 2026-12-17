@@ -826,7 +826,9 @@ def test_anthropic_create_payload_reasoning_strips_parameters():
     assert "top_k" not in payload
 
 
-def test_anthropic_create_payload_standard_preserves_temperature():
+def test_anthropic_create_payload_standard_preserves_temperature(monkeypatch):
+    # EV-T-001: must not depend on a developer .env with IS_REASONING=1.
+    monkeypatch.delenv("IS_REASONING", raising=False)
     model = object.__new__(anthropic.AnthropicAudioLM)
     model.model = "claude-3-sonnet-20240229"
     model._max_gen_toks = 4096

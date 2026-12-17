@@ -38,12 +38,19 @@ same basename in different categories never collide.
 
 The runner picks its mode from the env. There is no flag.
 
-* **Remote** — when `API_HOST`, `FINALIZE_TOKEN` and `JOB_ID` are all set, the
+* **Remote** — when any backend/GCS coordinate (`API_HOST`, `FINALIZE_TOKEN`,
+  `JOB_ID`, `GCLOUD_BUCKET`, `RESULTS_PATH`) is set, the
   runner downloads each path in `POOL_FILES` from `gs://${GCLOUD_BUCKET}/<path>`,
   uploads result JSONs to `gs://${GCLOUD_BUCKET}/${RESULTS_PATH}/`, and posts
   the terminal outcome to the finalize endpoint with the per-job JWT.
-* **Local** — pool files are discovered from `./.tasks/*.json`. Results are
-  written to `./.results/` and no network calls are made.
+  A pool file that fails does not stop the others: their results are still
+  uploaded and the job is finalized as `failed` with the failed files listed
+  (`error` plus `failed_pool_files` in the finalize body).
+  `BASE_URL` and judge `baseUrl` must point at public hosts: loopback,
+  private, link-local and metadata addresses are refused (SSRF guard).
+* **Local** — pool files are the local paths in `POOL_FILES` (what
+  `balsam-eval FILE...` sets), or are discovered from `./.tasks/*.json`.
+  Results are written to `./.results/` and no backend calls are made.
 
 ## Environment variables
 
@@ -63,7 +70,8 @@ The runner picks its mode from the env. There is no flag.
 | `GCLOUD_BUCKET`         | remote  | GCS bucket for pool files + result uploads.                             |
 | `MEDIA_OBJECT_PREFIX`   | remote  | Authoritative GCS object prefix allowed for media, e.g. `development`. Backend must provide it. |
 | `RESULTS_PATH`          | remote  | Object-path prefix for result uploads (env-prefix included by backend). |
-| `POOL_FILES`            | remote  | Comma-separated GCS object paths to evaluate (one lm_eval call each).   |
+| `POOL_FILES`            | both?   | Remote: comma-separated GCS object paths. Local: local file paths (set by the CLI). |
+| `EVAL_EGRESS_ALLOW_PRIVATE` | QA/dev | `1` turns off the SSRF guard so a mock model on localhost works. Never set in production. |
 | `EVALUATION_TYPES`      | remote? | Optional filter; comma-separated.                                       |
 | `MODALITIES`            | remote? | Optional filter; comma-separated.                                       |
 | `JUDGE_MODEL`           | both?   | Comma-separated LLM-judge model ids.                                    |

@@ -83,6 +83,14 @@ logs/
 Thumbs.db
 
 # Project specific
+# Local datasets, results and tests must never be baked into the image (NCA-EV-012)
+.tasks
+.tasks*/
+.results
+.results*/
+.temp
+tests/
+.mypy_cache/
 .deepeval
 ignores/
 scripts/datasets/
@@ -94,7 +102,7 @@ tasks
 .travis.yml
 .gitlab-ci.yml
 circle.yml
-cloudbuild.yaml
+cloudbuild*.yaml
 .gcloudignore
 
 # Docker

@@ -189,3 +189,19 @@ def test_call_rejects_empty_lm_eval_result(monkeypatch, empty):
 def test_sanitize_tolerates_unexpected_config_shapes():
     for results in ({}, {"config": []}, {"config": {"model_args": "text"}}):
         evaluation.SingleFileEvaluationJob._sanitize_results(results)
+
+
+def test_lm_eval_templates_render_in_immutable_sandbox():
+    """NCA-EV-003 defence in depth: a template cannot reach Python internals."""
+    import jinja2
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+    from lm_eval import utils as lm_utils
+
+    import src.evaluation  # noqa: F401  # installs the sandbox
+
+    assert isinstance(lm_utils.env, ImmutableSandboxedEnvironment)
+    assert lm_utils.apply_template("{{ x | regex_replace('a', 'b') }}", {"x": "aa"}) == "bb"
+    with pytest.raises(jinja2.exceptions.SecurityError):
+        lm_utils.apply_template("{{ cycler.__init__.__globals__.os }}", {})
+    with pytest.raises(jinja2.exceptions.UndefinedError):
+        lm_utils.apply_template("{{ missing }}", {})

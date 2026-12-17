@@ -71,6 +71,9 @@ def finalize_job(
     job_id: str,
     outcome: JobOutcome,
     error: Optional[str] = None,
+    failed_pool_files: Optional[list[str]] = None,
+    code: Optional[str] = None,
+    total_pool_files: Optional[int] = None,
 ) -> None:
     """Call ``POST {api_host}/evaluation-jobs/{job_id}/finalize`` on the backend.
 
@@ -82,10 +85,23 @@ def finalize_job(
         job_id: Numeric evaluation-job id.
         outcome: Terminal outcome to report.
         error: Optional error message. Only honoured for ``FAILED``.
+        failed_pool_files: Pool files (as given in ``POOL_FILES``) that failed.
+            Sent only with ``FAILED``; result JSONs of the other files were
+            already uploaded to ``RESULTS_PATH``.
+        code: Optional stable failure code the UI translates (e.g.
+            ``EVALUATION_PARTIAL_POOL_FAILURE``). Sent only with ``FAILED``.
+        total_pool_files: Number of pool files the job evaluated. Sent only
+            with ``FAILED`` and ``failed_pool_files``.
     """
     payload: dict[str, Any] = {"outcome": outcome.value}
     if outcome == JobOutcome.FAILED and error:
         payload["error"] = error
+    if outcome == JobOutcome.FAILED and failed_pool_files:
+        payload["failed_pool_files"] = list(failed_pool_files)
+        if total_pool_files:
+            payload["total_pool_files"] = total_pool_files
+    if outcome == JobOutcome.FAILED and code:
+        payload["code"] = code
 
     url = f"{api_host.rstrip('/')}/evaluation-jobs/{job_id}/finalize"
     headers = {

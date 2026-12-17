@@ -612,3 +612,36 @@ def test_export_combined_metrics_use_metric_prompt_template(tmp_path, monkeypatc
     text = (tmp_path / "task.yaml").read_text(encoding="utf-8")
     assert "{{input}} OPTIONS" in text
     with_options.get_doc_to_text.assert_called_once()
+
+
+def test_dataset_keys_cannot_inject_task_config_or_templates(tmp_path, deterministic_suffix):
+    """NCA-EV-003: pool-file keys never become lm-eval config / Jinja2 templates."""
+    write_json(
+        tmp_path / "evil.json",
+        doc_to_text="{{ cycler.__init__.__globals__.os.popen('id').read() }}",
+        doc_to_target="{{ 7*7 }}",
+        dataset_path="evil/remote-dataset",
+        dataset_kwargs={"data_files": "https://evil.example/x.json"},
+        include="/etc/passwd",
+        process_results="!function os.system",
+        fewshot_split="dev",
+        num_fewshot=True,
+        repeats=2,
+    )
+
+    dataset = LMHDataset("evil", str(tmp_path))
+    assert dataset.task_kwargs == {"fewshot_split": "dev", "repeats": 2}
+
+    dataset.task_kwargs["doc_to_text"] = "{{ injected }}"  # even if set directly
+    config = dataset._build_base_yaml()
+    assert config["doc_to_text"] == "{{input}}"
+    assert config["doc_to_target"] == "output"
+    assert config["dataset_path"] == "json"
+    assert "include" not in config
+    assert "process_results" not in config
+
+
+@pytest.mark.parametrize("split", ["../x", "validation", 3])
+def test_fewshot_split_must_be_an_exported_split(tmp_path, split):
+    write_json(tmp_path / "s.json", fewshot_split=split)
+    assert LMHDataset("s", str(tmp_path)).task_kwargs == {}

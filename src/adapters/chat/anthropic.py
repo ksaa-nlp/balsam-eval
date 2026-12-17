@@ -15,7 +15,18 @@ import json
 import logging
 import os
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Coroutine,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+    Tuple,
+    cast,
+)
 
 import aiohttp
 import requests as http_requests
@@ -223,9 +234,16 @@ def _messages_to_anthropic_payload(
 # ---------------------------------------------------------------------------
 
 
+if TYPE_CHECKING:
+    # lm-eval's registry decorator hides the class type from type checkers.
+    _AnthropicChatBase = Any
+else:
+    _AnthropicChatBase = AnthropicChat
+
+
 @register_model("anthropic")
 # @register_model("anthropic-chat-completions")
-class AnthropicAudioLM(AnthropicChat):
+class AnthropicAudioLM(_AnthropicChatBase):
     """Anthropic Messages API adapter with native image support.
 
     Inherits all text-only functionality from lm-eval's AnthropicChat
@@ -281,7 +299,7 @@ class AnthropicAudioLM(AnthropicChat):
             messages = [{"role": "user", "content": messages}]
         elif isinstance(messages, list) and messages and isinstance(messages[0], str):
             messages = [{"role": "user", "content": m} for m in messages]
-        payload = super()._create_payload(
+        payload: dict = super()._create_payload(
             messages,
             generate=generate,
             gen_kwargs=gen_kwargs,
@@ -584,7 +602,9 @@ class AnthropicAudioLM(AnthropicChat):
     ) -> Any:
         """Execute batched requests, stopping tenacity from retrying client errors."""
         runtime = cast(_AnthropicRuntime, self)
-        ctxlens = ctxlens if ctxlens else [None] * len(requests)
+        request_ctxlens: List[Optional[int]] = (
+            list(ctxlens) if ctxlens else [None] * len(requests)
+        )
         conn = aiohttp.TCPConnector(
             limit=runtime._concurrent, ssl=runtime.verify_certificate
         )
@@ -592,7 +612,7 @@ class AnthropicAudioLM(AnthropicChat):
         async with aiohttp.ClientSession(
             connector=conn, timeout=aiohttp.ClientTimeout(total=runtime.timeout)
         ) as session:
-            retry_: Callable[..., Awaitable[Any]] = retry(
+            retry_: Callable[..., Coroutine[Any, Any, Any]] = retry(
                 stop=stop_after_attempt(getattr(runtime, "max_retries", 3)),
                 wait=wait_exponential(multiplier=0.5, min=1, max=10),
                 retry=retry_if_not_exception_type(AnthropicNonRetriableError),
@@ -601,7 +621,7 @@ class AnthropicAudioLM(AnthropicChat):
                     "Anthropic retry attempt %d", retry_state.attempt_number
                 ),
             )(self.amodel_call)
-            tasks = [
+            tasks: List["asyncio.Task[Any]"] = [
                 asyncio.create_task(
                     retry_(
                         session=session,
@@ -616,7 +636,7 @@ class AnthropicAudioLM(AnthropicChat):
                 for message, cache_key, ctxlen in zip(
                     chunks(requests, n=runtime._batch_size),
                     chunks(cache_keys, n=runtime._batch_size),
-                    chunks(ctxlens, n=runtime._batch_size),
+                    chunks(request_ctxlens, n=runtime._batch_size),
                 )
             ]
             return await tqdm_asyncio.gather(*tasks, desc="Requesting Anthropic API")
@@ -643,6 +663,8 @@ class AnthropicAudioLM(AnthropicChat):
 # Override lm-eval's default AnthropicChat so anthropic-chat-completions also uses AnthropicAudioLM
 try:
     MODEL_REGISTRY._objs["anthropic-chat-completions"] = AnthropicAudioLM
-except Exception:  # pylint: disable=broad-exception-caught
-    pass
+except Exception as registry_exc:  # pylint: disable=broad-exception-caught
+    logger.warning(
+        "Could not route anthropic-chat-completions to AnthropicAudioLM: %s", registry_exc
+    )
 

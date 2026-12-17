@@ -21,6 +21,7 @@ from lm_eval.api import registry as le_registry
 from lm_eval.api.registry import register_aggregation, register_metric
 from tqdm import tqdm
 
+from src.core.egress import guard_url
 from src.llm_judger.base_llm_judge import ModelConfig
 from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
 from src.llm_judger.mcq_llm_judge import MCQLLMJudge
@@ -73,6 +74,9 @@ def _get_judge_configs() -> list[ModelConfig]:
             base_url = raw_config.get("baseUrl")
             if base_url is not None and not isinstance(base_url, str):
                 raise ValueError(f"Judge config at index {index} has invalid baseUrl")
+            # Judge endpoints come from platform configuration: refuse
+            # metadata/private/loopback targets (SSRF, NCA-EV-004).
+            guard_url(base_url, what=f"Judge config at index {index} baseUrl")
             custom_prompt = raw_config.get("customPrompt")
             if custom_prompt is not None and not isinstance(custom_prompt, str):
                 raise ValueError(f"Judge config at index {index} has invalid customPrompt")

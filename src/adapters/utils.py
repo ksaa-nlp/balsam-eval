@@ -5,6 +5,7 @@ import os
 from urllib.parse import urlsplit, urlunsplit
 
 from src.adapter_config import ASR_ADAPTERS
+from src.core.redaction import safe_url
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +199,7 @@ def process_adapter_and_url(
         processed_base_url = convert_anthropic_url(base_url)
 
         if verbose:
-            url_message = f"Using base_url: {processed_base_url}"
+            url_message = f"Using base_url: {safe_url(processed_base_url)}"
             logger.info(url_message)
             print(url_message)
 
