@@ -568,6 +568,9 @@ class LMHDataset:
             # Ensure output is a single string
             if isinstance(it.get("output"), list) and it["output"]:
                 it["output"] = it["output"][0]
+            # Judge-only open-ended items may have no reference answer.
+            if it.get("output") is None:
+                it["output"] = ""
             processed.append(it)
 
         # Inject task-level custom_prompt into items that don't have their own
