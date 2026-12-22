@@ -205,13 +205,15 @@ def _judge_cache_key(item: JudgeItem) -> JudgeCacheKey:
 
 def _score_judge_item(item: JudgeItem) -> float:
     question, gold, pred, mcq_options, custom_prompt = item
-    if gold is None or (isinstance(gold, str) and not gold.strip()):
+    has_reference = not (gold is None or (isinstance(gold, str) and not gold.strip()))
+    # Open-ended items may be judged by rubric alone; MCQ needs the correct choice.
+    if mcq_options and not has_reference:
         raise ValueError("LLM judge item is missing its reference answer")
     if pred is None or (isinstance(pred, str) and not pred.strip()):
         logger.warning("LLM judge received an empty prediction; assigning score 0")
         return 0.0
 
-    ref = gold if isinstance(gold, str) else str(gold)
+    ref = (gold if isinstance(gold, str) else str(gold)) if has_reference else ""
     answer = str(pred)
 
     if mcq_options:

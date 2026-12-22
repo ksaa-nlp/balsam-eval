@@ -230,6 +230,41 @@ def test_single_model_prompt_precedence_and_normalized_result(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("reference", ["", "  "])
+def test_prompt_without_reference_uses_reference_free_rubric(monkeypatch, reference):
+    judge = build_judge()
+    call = MagicMock(return_value={"score": 0.5, "explanation": "ok"})
+    monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
+
+    judge._evaluate_single_model(
+        "question", reference, "given", None, judge.model_configs[0], judge.model_adapters[0],
+    )
+
+    prompt = call.call_args.args[1]
+    assert prompt.startswith(judge.get_reference_free_prompt())
+    assert "[GROUND TRUTH]" not in prompt
+    assert "[GENERATED OUTPUT]\ngiven" in prompt
+
+
+def test_prompt_without_reference_keeps_configured_custom_prompt(monkeypatch):
+    config = base.ModelConfig("judge", custom_prompt="config prompt")
+    judge = build_judge(configs=[config])
+    call = MagicMock(return_value={"score": 0.5, "explanation": "ok"})
+    monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
+
+    judge._evaluate_single_model("question", "", "given", None, config, judge.model_adapters[0])
+
+    prompt = call.call_args.args[1]
+    assert prompt.startswith("config prompt")
+    assert "using the request in [PROMPT].\n" in prompt
+    assert "[GROUND TRUTH]" not in prompt
+
+
+def test_mcq_judge_has_no_reference_free_rubric():
+    with pytest.raises(NotImplementedError, match="requires a ground truth"):
+        build_judge(MCQLLMJudge).get_reference_free_prompt()
+
+
 @pytest.mark.parametrize(
     ("cls", "score_rule"),
     [
@@ -254,6 +289,7 @@ def test_answer_format_is_added_once_and_only_to_custom_prompts(monkeypatch, cls
     assert custom.count("**Output Format:**") == 1
     assert f"`score`: {score_rule}" in custom
     assert custom.index("**Output Format:**") < custom.index("[PROMPT]\nq")
+    assert "using the request in [PROMPT] and the reference answer in [GROUND TRUTH]." in custom
     assert prompt_for(None).startswith(judge.get_evaluation_prompt() + "\n\n[PROMPT]\nq")
 
 

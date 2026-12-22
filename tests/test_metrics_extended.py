@@ -566,25 +566,30 @@ def test_llm_judge_aggregation_fails_when_judge_unavailable(monkeypatch):
         )
 
 
-def test_llm_judge_aggregation_fails_without_valid_coverage():
-    with pytest.raises(ValueError, match="missing its reference answer"):
-        llm_judge_metric.compute_llm_judge_aggregation(
-            [("question", "", "prediction", None, None)]
-        )
-
-
-def test_llm_judge_aggregation_rejects_partial_coverage(monkeypatch):
+@pytest.mark.parametrize("gold", ["", "   ", None])
+def test_llm_judge_scores_generative_item_without_reference(monkeypatch, gold):
     judge = Mock()
     judge.evaluate_answer.return_value = {"overall_score": 0.5}
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=judge))
 
+    assert llm_judge_metric.compute_llm_judge_aggregation(
+        [
+            ("scored", "gold", "prediction", None, None),
+            ("rubric only", gold, "prediction", None, None),
+        ]
+    ) == pytest.approx(0.5)
+    assert judge.evaluate_answer.call_args.kwargs["reference_answer"] == ""
+
+
+def test_llm_judge_requires_reference_for_mcq_items(monkeypatch):
+    mcq_judge = Mock()
+    monkeypatch.setattr(llm_judge_metric, "_get_mcq_judge", Mock(return_value=mcq_judge))
+
     with pytest.raises(ValueError, match="missing its reference answer"):
         llm_judge_metric.compute_llm_judge_aggregation(
-            [
-                ("scored", "gold", "prediction", None, None),
-                ("missing", "", "prediction", None, None),
-            ]
+            [("mcq question", "", "A", ["Riyadh", "Jeddah"], None)]
         )
+    mcq_judge.evaluate_answer.assert_not_called()
 
 
 def test_llm_judge_aggregation_rejects_missing_judge_result(monkeypatch):

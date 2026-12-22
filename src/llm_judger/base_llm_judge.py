@@ -256,6 +256,10 @@ class BaseLLMJudge(ABC):
     def get_evaluation_prompt(self) -> str:
         """Get the evaluation prompt template. Must be implemented by subclasses."""
 
+    def get_reference_free_prompt(self) -> str:
+        """Built-in prompt for items without a ground truth; only open-ended judges grade those."""
+        raise NotImplementedError(f"{type(self).__name__} requires a ground truth answer")
+
     @abstractmethod
     def normalize_score(self, raw_score: float) -> float:
         """
@@ -272,12 +276,13 @@ class BaseLLMJudge(ABC):
     def get_max_score(self) -> float:
         """Get the maximum possible raw score."""
 
-    def _with_answer_format(self, criteria: str) -> str:
+    def _with_answer_format(self, criteria: str, has_reference: bool) -> str:
         """Add the reply format to custom criteria, which only say how to grade."""
+        reference = " and the reference answer in [GROUND TRUTH]" if has_reference else ""
         return f"""{criteria}
 
-Apply the criteria above to the text in [GENERATED OUTPUT], using the request in [PROMPT] \
-and the reference answer in [GROUND TRUTH].
+Apply the criteria above to the text in [GENERATED OUTPUT], using the request in [PROMPT]\
+{reference}.
 
 **Output Format:**
 Your output must be *only* a JSON object containing two keys:
@@ -296,14 +301,19 @@ Your output must be *only* a JSON object containing two keys:
     ) -> Dict[str, Any]:
         """Evaluate using a single model with proper error handling."""
         # Create the prompt (per-call > instance-level > default)
+        has_reference = bool(reference_answer and reference_answer.strip())
         criteria = custom_prompt or config.custom_prompt or self.custom_prompt
-        prompt = (
-            self._with_answer_format(criteria) if criteria else self.get_evaluation_prompt()
-        )
+        if criteria:
+            prompt = self._with_answer_format(criteria, has_reference)
+        elif has_reference:
+            prompt = self.get_evaluation_prompt()
+        else:
+            prompt = self.get_reference_free_prompt()
         prompt += f'\n\n[PROMPT]\n{question}\n[/PROMPT]\n'
         if context:
             prompt += f'\n[CONTEXT]\n{context}\n[/CONTEXT]\n'
-        prompt += f'[GROUND TRUTH]\n{reference_answer}\n[/GROUND TRUTH]\n'
+        if has_reference:
+            prompt += f'[GROUND TRUTH]\n{reference_answer}\n[/GROUND TRUTH]\n'
         prompt += f'[GENERATED OUTPUT]\n{given_answer}\n[/GENERATED OUTPUT]'
 
         try:
