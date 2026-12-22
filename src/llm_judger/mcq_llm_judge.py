@@ -14,6 +14,8 @@ class MCQLLMJudge(BaseLLMJudge):
     - Handles Arabic-English letter equivalence (A=أ, B=ب, etc.)
     """
 
+    SCORE_RULE = "1 if the answer is correct, 0 if it is incorrect. No other value is allowed."
+
     def get_evaluation_prompt(self) -> str:
         """Get MCQ-specific evaluation prompt with binary 0-1 scoring."""
         return """You are an impartial and expert evaluator for a multiple-choice question.

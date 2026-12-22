@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -33,6 +35,21 @@ def test_from_env_parses_scalar_and_csv_values(monkeypatch):
     assert config.pool_files == ["one.json", "two.json"]
     assert config.media_object_prefix == "trusted/media"
     assert config.llm_judge == ["judge-a", "judge-b"]
+
+
+def test_judge_prompt_is_decoded_from_env(monkeypatch):
+    rubric = "قيّم الدقة\nCost: $5"
+    monkeypatch.setenv("JUDGE_PROMPT_B64", base64.b64encode(rubric.encode()).decode())
+    assert EvalConfig.from_env().get_judge_prompt() == rubric
+
+    monkeypatch.delenv("JUDGE_PROMPT_B64")
+    assert EvalConfig.from_env().get_judge_prompt() is None
+
+
+@pytest.mark.parametrize("value", ["not base64!", base64.b64encode(b"\xff\xfe").decode()])
+def test_judge_prompt_rejects_an_unreadable_value(value):
+    with pytest.raises(ValueError, match="JUDGE_PROMPT_B64"):
+        EvalConfig(judge_prompt_b64=value).get_judge_prompt()
 
 
 @pytest.mark.parametrize("field", REMOTE_FIELDS)

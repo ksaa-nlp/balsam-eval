@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -149,6 +150,44 @@ def test_evaluate_one_file_exports_media_and_runs_job(monkeypatch, tmp_path):
         results_dir=str(tmp_path / "results"),
     )
     job.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("rubric", "expected"),
+    [("Category rubric", ["Category rubric", "Item prompt"]), (None, ["File prompt", "Item prompt"])],
+)
+def test_evaluate_one_file_puts_the_category_rubric_on_items(
+    monkeypatch, tmp_path, rubric, expected
+):
+    source = tmp_path / "pool.json"
+    source.write_text(
+        json.dumps({
+            "task": "t",
+            "category": "c",
+            "metric": "llm_as_judge",
+            "custom_prompt": "File prompt",
+            "data": {"test": [
+                {"id": "1", "input": "q", "output": "a"},
+                {"id": "2", "input": "q", "output": "a", "custom_prompt": "Item prompt"},
+            ]},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run, "TEMP_DIR", str(tmp_path / "temp"))
+    monkeypatch.setattr(run, "_create_evaluation_job", Mock(return_value=Mock(return_value="r")))
+    encoded = base64.b64encode(rubric.encode()).decode() if rubric else None
+
+    run._evaluate_one_file(
+        source=str(source),
+        is_remote=False,
+        config=EvalConfig(judge_prompt_b64=encoded),
+        processed_adapter="adapter",
+        model_args={},
+    )
+
+    (exported,) = (tmp_path / "temp").glob("*_test.json")
+    items = json.loads(exported.read_text(encoding="utf-8"))
+    assert [item["custom_prompt"] for item in items] == expected
 
 
 def test_try_finalize_skips_local_and_localhost(monkeypatch):

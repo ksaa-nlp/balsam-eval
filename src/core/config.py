@@ -14,6 +14,7 @@ The runner is launched in two ways:
   are made.
 """
 
+import base64
 import os
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -57,6 +58,7 @@ class EvalConfig:
     llm_judge: list[str] = field(default_factory=list)
     llm_judge_provider: list[str] = field(default_factory=list)
     llm_judge_api_key: list[str] = field(default_factory=list)
+    judge_prompt_b64: Optional[str] = None
 
     @classmethod
     def from_env(cls) -> "EvalConfig":
@@ -88,6 +90,7 @@ class EvalConfig:
             llm_judge=cls._parse_csv_env("JUDGE_MODEL"),
             llm_judge_provider=cls._parse_csv_env("JUDGE_PROVIDER"),
             llm_judge_api_key=cls._parse_csv_env("JUDGE_API_KEY"),
+            judge_prompt_b64=os.getenv("JUDGE_PROMPT_B64"),
         )
 
     @staticmethod
@@ -173,6 +176,18 @@ class EvalConfig:
         if self.concurrency > 1:
             args["num_concurrent"] = self.concurrency
         return args
+
+    def get_judge_prompt(self) -> Optional[str]:
+        """Rubric for this job's category, or None when it has none.
+
+        Decoded here, not in ``from_env``, so a bad value is reported as a failed job.
+        """
+        if not self.judge_prompt_b64:
+            return None
+        try:
+            return base64.b64decode(self.judge_prompt_b64, validate=True).decode("utf-8")
+        except ValueError as exc:
+            raise ValueError("JUDGE_PROMPT_B64 must contain base64-encoded UTF-8 text") from exc
 
     def get_evaluation_types_list(self) -> list[str]:
         """Split the comma-separated EVALUATION_TYPES env value into a list."""

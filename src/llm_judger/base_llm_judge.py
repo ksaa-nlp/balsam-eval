@@ -230,6 +230,9 @@ class BaseLLMJudge(ABC):
     - get_max_score(): Returns maximum possible raw score
     """
 
+    # What a valid score is, as told to the judge after a custom prompt.
+    SCORE_RULE = "a number between 0 and 1, inclusive. Decimal scores are allowed."
+
     def __init__(
         self,
         model_configs: List[ModelConfig],
@@ -273,6 +276,19 @@ class BaseLLMJudge(ABC):
     def get_max_score(self) -> float:
         """Get the maximum possible raw score."""
 
+    def _with_answer_format(self, criteria: str, has_reference: bool) -> str:
+        """Add the reply format to custom criteria, which only say how to grade."""
+        reference = " and the reference answer in [GROUND TRUTH]" if has_reference else ""
+        return f"""{criteria}
+
+Apply the criteria above to the text in [GENERATED OUTPUT], using the request in [PROMPT]\
+{reference}.
+
+**Output Format:**
+Your output must be *only* a JSON object containing two keys:
+1. `score`: {self.SCORE_RULE}
+2. `explanation`: A brief, concise string explaining *why* you assigned that score."""
+
     def _evaluate_single_model(
         self,
         question: str,
@@ -286,16 +302,13 @@ class BaseLLMJudge(ABC):
         """Evaluate using a single model with proper error handling."""
         # Create the prompt (per-call > instance-level > default)
         has_reference = bool(reference_answer and reference_answer.strip())
-        prompt = (
-            custom_prompt
-            or config.custom_prompt
-            or self.custom_prompt
-            or (
-                self.get_evaluation_prompt()
-                if has_reference
-                else self.get_reference_free_prompt()
-            )
-        )
+        criteria = custom_prompt or config.custom_prompt or self.custom_prompt
+        if criteria:
+            prompt = self._with_answer_format(criteria, has_reference)
+        elif has_reference:
+            prompt = self.get_evaluation_prompt()
+        else:
+            prompt = self.get_reference_free_prompt()
         prompt += f'\n\n[PROMPT]\n{question}\n[/PROMPT]\n'
         if context:
             prompt += f'\n[CONTEXT]\n{context}\n[/CONTEXT]\n'

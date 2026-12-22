@@ -253,6 +253,13 @@ the arithmetic mean. Legacy comma-separated model/provider/key variables remain
 supported when each list has either one value or one value per judge. Objective
 metrics do not require judge configuration.
 
+`JUDGE_PROMPT_B64` is an optional base64-encoded rubric applied to every item of
+the run; the backend sends the rubric of the job's category. The judge uses the
+first prompt it finds: the item's own `custom_prompt`, `JUDGE_PROMPT_B64`, the
+pool file's `custom_prompt`, the judge's `customPrompt`, then the built-in one.
+Custom prompts only need the grading criteria: the runner adds the JSON answer
+format (`score` from 0 to 1 and `explanation`) after them.
+
 Supported judge providers are `openai`, `anthropic`, `cohere`, `gemini`,
 `groq`, and `local`. Cohere uses `CO_API_KEY` when invoked directly;
 runner-provided judge credentials are isolated on the adapter instance. Judge
