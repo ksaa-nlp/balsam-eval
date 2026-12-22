@@ -244,6 +244,7 @@ def _evaluate_one_file(
     file_stem = _materialise_pool_file(source, is_remote, config.bucket)
 
     dataset = LMHDataset(file_stem, directory=TEMP_DIR)
+    dataset.custom_prompt = config.get_judge_prompt() or dataset.custom_prompt
     dataset.export()
 
     # Materialise any referenced media into TEMP_DIR for lm_eval's loader.
