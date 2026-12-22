@@ -230,6 +230,9 @@ class BaseLLMJudge(ABC):
     - get_max_score(): Returns maximum possible raw score
     """
 
+    # What a valid score is, as told to the judge after a custom prompt.
+    SCORE_RULE = "a number between 0 and 1, inclusive. Decimal scores are allowed."
+
     def __init__(
         self,
         model_configs: List[ModelConfig],
@@ -269,6 +272,18 @@ class BaseLLMJudge(ABC):
     def get_max_score(self) -> float:
         """Get the maximum possible raw score."""
 
+    def _with_answer_format(self, criteria: str) -> str:
+        """Add the reply format to custom criteria, which only say how to grade."""
+        return f"""{criteria}
+
+Apply the criteria above to the text in [GENERATED OUTPUT], using the request in [PROMPT] \
+and the reference answer in [GROUND TRUTH].
+
+**Output Format:**
+Your output must be *only* a JSON object containing two keys:
+1. `score`: {self.SCORE_RULE}
+2. `explanation`: A brief, concise string explaining *why* you assigned that score."""
+
     def _evaluate_single_model(
         self,
         question: str,
@@ -281,11 +296,9 @@ class BaseLLMJudge(ABC):
     ) -> Dict[str, Any]:
         """Evaluate using a single model with proper error handling."""
         # Create the prompt (per-call > instance-level > default)
+        criteria = custom_prompt or config.custom_prompt or self.custom_prompt
         prompt = (
-            custom_prompt
-            or config.custom_prompt
-            or self.custom_prompt
-            or self.get_evaluation_prompt()
+            self._with_answer_format(criteria) if criteria else self.get_evaluation_prompt()
         )
         prompt += f'\n\n[PROMPT]\n{question}\n[/PROMPT]\n'
         if context:

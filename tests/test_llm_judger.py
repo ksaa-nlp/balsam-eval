@@ -231,6 +231,33 @@ def test_single_model_prompt_precedence_and_normalized_result(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("cls", "score_rule"),
+    [
+        (GenerativeLLMJudge, "a number between 0 and 1"),
+        (MCQLLMJudge, "1 if the answer is correct, 0 if it is incorrect"),
+    ],
+)
+def test_answer_format_is_added_once_and_only_to_custom_prompts(monkeypatch, cls, score_rule):
+    call = MagicMock(return_value={"score": 1, "explanation": "ok"})
+    monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
+    judge = build_judge(cls=cls)
+
+    def prompt_for(custom_prompt):
+        judge._evaluate_single_model(
+            "q", "r", "a", None, judge.model_configs[0], judge.model_adapters[0],
+            custom_prompt=custom_prompt,
+        )
+        return call.call_args.args[1]
+
+    custom = prompt_for("Grade the style {only}.")
+    assert custom.startswith("Grade the style {only}.\n")
+    assert custom.count("**Output Format:**") == 1
+    assert f"`score`: {score_rule}" in custom
+    assert custom.index("**Output Format:**") < custom.index("[PROMPT]\nq")
+    assert prompt_for(None).startswith(judge.get_evaluation_prompt() + "\n\n[PROMPT]\nq")
+
+
+@pytest.mark.parametrize(
     ("method", "expected_score", "expected_raw"),
     [("mean", 0.6, 1.5), ("median", 0.6, 1.5)],
 )
