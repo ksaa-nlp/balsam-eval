@@ -13,7 +13,9 @@ from typing import Any, Dict, Optional, cast
 import lm_eval.evaluator
 import lm_eval.models  # noqa: F401  pylint: disable=unused-import  # registers models
 import lm_eval.tasks
+import lm_eval.utils
 import requests
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 from lm_eval.api.registry import get_model
 
 import src.adapters  # noqa: F401  pylint: disable=unused-import  # registers adapters
@@ -24,6 +26,29 @@ from src.processors.result_processing import ResultProcessor
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+
+def _sandbox_lm_eval_templates() -> None:
+    """Render lm-eval prompt templates in an immutable Jinja2 sandbox.
+
+    lm-eval renders ``doc_to_text`` / ``doc_to_target`` with a plain
+    ``jinja2.Environment``. The runner only emits fixed templates, but as
+    defence in depth a template can then never reach Python internals
+    (``cycler.__init__.__globals__``...) even if dataset content got into one.
+    """
+    current = lm_eval.utils.env
+    if isinstance(current, ImmutableSandboxedEnvironment):
+        return
+    sandboxed = ImmutableSandboxedEnvironment(
+        loader=current.loader,
+        undefined=current.undefined,
+        keep_trailing_newline=current.keep_trailing_newline,
+    )
+    sandboxed.filters.update(current.filters)
+    lm_eval.utils.env = sandboxed
+
+
+_sandbox_lm_eval_templates()
 
 _NON_BATCHING_ADAPTERS = {
     "anthropic",

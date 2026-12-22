@@ -28,7 +28,7 @@ class PreparedPools:
 def slug_for(source: str) -> str:
     """Basename plus a path hash: basenames collide across categories. Same as balsam-eval."""
     stem = Path(source).stem or "pool-file"
-    digest = hashlib.sha1(source.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha1(source.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     return f"{stem}-{digest}"
 
 

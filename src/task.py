@@ -87,6 +87,41 @@ class LMHDataset:
         "source",
     }
 
+    # Top-level dataset keys that may be forwarded to the lm-eval task config,
+    # with the type each value must have. Everything else is dropped: the task
+    # YAML is rendered by lm-eval with a Jinja2 environment, so letting
+    # dataset content set ``doc_to_text``, ``doc_to_target``, ``dataset_path``,
+    # ``include``... would turn data into template code or config (SSTI/RCE).
+    ALLOWED_TASK_KWARGS: Dict[str, Tuple[type, ...]] = {
+        "fewshot_split": (str,),
+        "num_fewshot": (int,),
+        "repeats": (int,),
+    }
+    ALLOWED_FEWSHOT_SPLITS = {"dev", "test", "train"}
+
+    @classmethod
+    def _safe_task_kwargs(cls, raw: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep only allow-listed, well-typed lm-eval options from dataset keys."""
+        safe: Dict[str, Any] = {}
+        for key, value in raw.items():
+            if cls._is_ignored_key(key):
+                continue
+            allowed_types = cls.ALLOWED_TASK_KWARGS.get(key)
+            valid = (
+                allowed_types is not None
+                and isinstance(value, allowed_types)
+                and not isinstance(value, bool)
+            )
+            if valid and key == "fewshot_split":
+                valid = value in cls.ALLOWED_FEWSHOT_SPLITS
+            if valid and isinstance(value, int):
+                valid = 0 <= value <= 100
+            if not valid:
+                logger.warning("Ignoring unsupported dataset key %r for the task config", key)
+                continue
+            safe[key] = value
+        return safe
+
     @classmethod
     def _normalize_meta_key(cls, key: str) -> str:
         """Lowercase and collapse spaces to underscores for IGNORED_METADATA matching."""
@@ -175,10 +210,8 @@ class LMHDataset:
         raw_data = task_dict.pop("data", [])
         self.data = raw_data
 
-        # Filter remaining metadata to keep YAML clean
-        self.task_kwargs = {
-            k: v for k, v in task_dict.items() if not self._is_ignored_key(k)
-        }
+        # Filter remaining metadata to keep YAML clean and safe
+        self.task_kwargs = self._safe_task_kwargs(task_dict)
 
     def _resolve_file_path(self, directory: str, file_name: str) -> Tuple[str, str]:
         """Resolve file path and extension.
@@ -535,6 +568,9 @@ class LMHDataset:
             # Ensure output is a single string
             if isinstance(it.get("output"), list) and it["output"]:
                 it["output"] = it["output"][0]
+            # Judge-only open-ended items may have no reference answer.
+            if it.get("output") is None:
+                it["output"] = ""
             processed.append(it)
 
         # Inject task-level custom_prompt into items that don't have their own
@@ -760,7 +796,8 @@ class LMHDataset:
             "generation_kwargs": {"do_sample": False, "until": []},
             "dataset_kwargs": {"data_files": data_files},
             "metadata": self.metadata,
-            **self.task_kwargs,
+            # Allow-listed keys only, re-checked here (NCA-EV-003).
+            **self._safe_task_kwargs(self.task_kwargs),
         }
 
         if has_images:

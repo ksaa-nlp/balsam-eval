@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -33,6 +35,21 @@ def test_from_env_parses_scalar_and_csv_values(monkeypatch):
     assert config.pool_files == ["one.json", "two.json"]
     assert config.media_object_prefix == "trusted/media"
     assert config.llm_judge == ["judge-a", "judge-b"]
+
+
+def test_judge_prompt_is_decoded_from_env(monkeypatch):
+    rubric = "قيّم الدقة\nCost: $5"
+    monkeypatch.setenv("JUDGE_PROMPT_B64", base64.b64encode(rubric.encode()).decode())
+    assert EvalConfig.from_env().get_judge_prompt() == rubric
+
+    monkeypatch.delenv("JUDGE_PROMPT_B64")
+    assert EvalConfig.from_env().get_judge_prompt() is None
+
+
+@pytest.mark.parametrize("value", ["not base64!", base64.b64encode(b"\xff\xfe").decode()])
+def test_judge_prompt_rejects_an_unreadable_value(value):
+    with pytest.raises(ValueError, match="JUDGE_PROMPT_B64"):
+        EvalConfig(judge_prompt_b64=value).get_judge_prompt()
 
 
 @pytest.mark.parametrize("field", REMOTE_FIELDS)
@@ -123,7 +140,9 @@ def test_evaluation_types_are_trimmed_and_empty_values_removed():
 def test_remote_detection_uses_any_remote_coordinate():
     assert not EvalConfig(model_name="m", adapter="a").is_remote_job()
     assert EvalConfig(job_id="1").is_remote_job()
-    assert EvalConfig(pool_files=["pool.json"]).is_remote_job()
+    # POOL_FILES alone is the CLI's local file list, not a remote job (EV-S-001).
+    assert not EvalConfig(pool_files=["pool.json"]).is_remote_job()
+    assert EvalConfig(bucket="b", pool_files=["pool.json"]).is_remote_job()
 
 
 def test_normalize_string_normalizes_and_makes_path_safe():

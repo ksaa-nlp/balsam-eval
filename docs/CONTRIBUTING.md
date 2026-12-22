@@ -11,7 +11,7 @@ and use the service to evaluate models.
 After cloning the repository, follow these steps to get your environment ready.
 
 1. **Install dependencies**. This project uses [uv](https://docs.astral.sh/uv/)
-   and requires Python 3.12 or 3.13. At the project root, run:
+   and requires Python 3.13 (the runner image version). At the project root, run:
    ```bash
    uv sync
    ```

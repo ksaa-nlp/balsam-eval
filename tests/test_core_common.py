@@ -56,6 +56,16 @@ def test_copy_metrics_combined_writes_delegating_proxy(monkeypatch, tmp_path):
     compile(content, destination, "exec")
 
 
+def test_copy_metrics_combined_works_outside_repo_root(monkeypatch, tmp_path):
+    """EV-S-001: ``balsam-eval FILE`` run from any directory still gets the proxy."""
+    monkeypatch.chdir(tmp_path)
+
+    written = common.copy_metrics_combined_to_temp(str(tmp_path / "temp"))
+
+    assert written is not None
+    assert "_current_combined_process_results" in Path(written).read_text(encoding="utf-8")
+
+
 def test_copy_metrics_combined_returns_none_when_source_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(common.os.path, "exists", lambda _path: False)
 
@@ -400,3 +410,32 @@ def test_load_audio_returns_none_when_missing_or_both_loaders_fail(monkeypatch, 
 )
 def test_doc_to_text_joins_present_parts(document, expected):
     assert multimodal_utils.doc_to_text(document) == expected
+
+
+@pytest.mark.parametrize("provider", ["gcs", "s3"])
+def test_remote_media_never_reads_local_files_outside_temp(monkeypatch, tmp_path, provider):
+    """NCA-EV-008: a dataset ref like /proc/self/environ is not copied in remote mode."""
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(b"not for the model")
+    temp = tmp_path / "temp"
+    data_file = tmp_path / "data.json"
+    data_file.write_text(json.dumps([{"images": [str(secret)]}]), encoding="utf-8")
+
+    class Blob:
+        def download_to_filename(self, _destination):
+            raise RuntimeError("404")
+
+    client = Mock()
+    client.bucket.return_value.blob.return_value = Blob()
+    client.download_file.side_effect = RuntimeError("404")
+    monkeypatch.setattr(helpers.storage, "Client", Mock(return_value=client))
+    monkeypatch.setattr(helpers.boto3, "client", Mock(return_value=client))
+
+    common.copy_images_to_temp(
+        str(data_file), str(temp), bucket="bucket", object_prefix="trusted", provider=provider
+    )
+
+    ref = json.loads(data_file.read_text(encoding="utf-8"))[0]["images"][0]
+    assert ref != str(secret)
+    assert not Path(ref).exists()
+    assert not any(p.read_bytes() == b"not for the model" for p in temp.rglob("*") if p.is_file())

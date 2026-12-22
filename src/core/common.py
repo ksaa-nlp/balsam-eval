@@ -6,12 +6,12 @@ import os
 import shutil
 import ssl
 
-from dotenv import load_dotenv
 
 from src.adapter_config import API_KEY_ENV_BY_ADAPTER
 from src.core.helpers import download_object, object_uri, storage_client
 
-load_dotenv()
+# No load_dotenv() here: importing a library module must not copy a developer
+# .env into os.environ. run.main() loads ``.env`` explicitly at startup.
 
 
 def configure_ssl_certificates() -> None:
@@ -168,12 +168,10 @@ def copy_metrics_combined_to_temp(temp_dir: str = ".temp") -> str | None:
     """
     metrics_src = "src/metrics_combined.py"
     metrics_dst = os.path.join(temp_dir, "src.metrics_combined.py")
-    source_candidates = [
-        metrics_src,
-        os.path.join(os.path.dirname(os.path.dirname(__file__)), "metrics_combined.py"),
-    ]
+    # The installed package location, so ``balsam-eval`` also works outside the repo root.
+    packaged_src = os.path.join(os.path.dirname(os.path.dirname(__file__)), "metrics_combined.py")
 
-    if any(os.path.exists(candidate) for candidate in source_candidates):
+    if os.path.exists(metrics_src) or os.path.exists(packaged_src):
         os.makedirs(temp_dir, exist_ok=True)
         proxy_content = (
             "import sys\n"
@@ -205,6 +203,9 @@ def _materialise_media(
     ``images`` / ``audio``). Each reference is resolved in this order:
 
     1. If it already exists on the local filesystem, copy it (local mode).
+       In remote mode (``bucket`` set) only files already inside ``temp_dir``
+       are used, so a dataset cannot make the runner read arbitrary local
+       files such as ``/proc/self/environ``.
     2. Otherwise, if ``bucket`` is set, try downloading ``<reference>`` from
        that bucket on ``provider`` (``gcs`` or ``s3``) — pool files generated
        by the backend store relative object paths.
@@ -221,6 +222,14 @@ def _materialise_media(
     # Lazy-init: avoid the import / auth cost when no media is needed.
     client = None
 
+    temp_root = os.path.realpath(temp_dir)
+
+    def _local_allowed(path: str) -> bool:
+        if not bucket:
+            return True
+        real = os.path.realpath(path)
+        return real == temp_root or real.startswith(temp_root + os.sep)
+
     changed = False
     for item in data:
         refs = item.get(item_key)
@@ -233,7 +242,7 @@ def _materialise_media(
             digest = hashlib.sha256(ref_str.encode("utf-8")).hexdigest()[:16]
             dst_path = os.path.join(media_dir, f"{digest}-{filename}")
 
-            if os.path.exists(ref_str):
+            if os.path.exists(ref_str) and _local_allowed(ref_str):
                 if not os.path.exists(dst_path):
                     shutil.copy2(ref_str, dst_path)
                 new_refs.append(dst_path)
@@ -268,7 +277,12 @@ def _materialise_media(
 
             # Couldn't resolve — leave the reference as-is. Downstream lm_eval
             # will fail loudly with FileNotFound, which is more debuggable than
-            # silently dropping the item.
+            # silently dropping the item. A local file outside temp_dir is
+            # never handed to the loader in remote mode.
+            if os.path.exists(ref_str) and not _local_allowed(ref_str):
+                new_refs.append(dst_path)
+                changed = True
+                continue
             new_refs.append(ref_str)
 
         if changed:

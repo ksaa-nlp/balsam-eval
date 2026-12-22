@@ -92,3 +92,55 @@ def test_cli_rejects_unknown_arguments(monkeypatch):
 
     assert exc.value.code == 2
     runner.assert_not_called()
+
+
+def test_cli_local_file_runs_in_local_mode_without_finalize(monkeypatch, tmp_path):
+    """EV-S-001 / EV-T-002: ``balsam-eval FILE`` evaluates a local file.
+
+    Runs the real CLI -> run.main -> run._run path; only lm-eval itself is
+    stubbed. Before the fix POOL_FILES switched the run to remote mode and it
+    failed with "Missing required environment variables for remote run".
+    """
+    import json
+
+    import run
+
+    pool = tmp_path / "data" / "fill_blank.json"
+    pool.parent.mkdir()
+    pool.write_text(
+        json.dumps(
+            {
+                "task": "7",
+                "category": "3",
+                "metric": "accuracy",
+                "data": {"test": [{"id": 1, "input": ["q"], "output": "a"}]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(run, "load_dotenv", Mock())
+    monkeypatch.setattr(run, "process_adapter_and_url", lambda adapter, url: (adapter, url))
+    monkeypatch.setattr(run, "_create_evaluation_model", Mock(return_value=Mock()))
+    jobs = []
+
+    def create_job(**kwargs):
+        jobs.append(kwargs)
+        return Mock(return_value=f"{kwargs['results_dir']}/{kwargs['result_filename']}")
+
+    monkeypatch.setattr(run, "_create_evaluation_job", create_job)
+    finalize = Mock()
+    monkeypatch.setattr(run, "finalize_job", finalize)
+    upload = Mock()
+    monkeypatch.setattr(run, "upload_result_file", upload)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--model", "m", "--adapter", "openai-chat-completions", str(pool)])
+
+    assert exc.value.code == 0
+    assert len(jobs) == 1
+    assert jobs[0]["source_pool_path"] == str(pool)
+    assert jobs[0]["category"] == "3"
+    finalize.assert_not_called()
+    upload.assert_not_called()
+    assert "POOL_FILES" not in cli.os.environ

@@ -10,7 +10,7 @@ from lm_eval.api import registry as le_registry
 from lm_eval.api.registry import register_aggregation, register_metric
 
 from src.metrics_registry import BaseMetric, MetricConfig, get_metrics_registry
-from src.metrics.metrics_utils import append_mcq_options_template, clamp_score
+from src.metrics.metrics_utils import clamp_score
 
 logger = logging.getLogger(__name__)
 
@@ -334,9 +334,20 @@ class AccuracyMetric(BaseMetric):
             original_doc_to_text: Original doc_to_text template
 
         Returns:
-            Template with labeled choices when the document contains MCQ options
+            Template with labeled choices when the document contains MCQ options.
+            ``mcq is defined`` is required: lm-eval renders with StrictUndefined
+            and generative datasets (e.g. fill-in-the-blank) have no ``mcq``
+            column at all (EVAL-001).
         """
-        return append_mcq_options_template(original_doc_to_text)
+        return (
+            f"{original_doc_to_text}\n"
+            "{% if mcq is defined and mcq %}\n"
+            "الخيارات:\n"
+            "{% for option in mcq %}"
+            '{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] }}. {{ option }}\n'
+            "{% endfor %}"
+            "{% endif %}"
+        )
 
     def get_generation_kwargs(self) -> Dict[str, Any]:
         """Get generation kwargs for accuracy metric.

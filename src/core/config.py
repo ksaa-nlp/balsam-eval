@@ -9,10 +9,13 @@ The runner is launched in two ways:
   a per-job JWT (scope=``finalize``, ~1-week TTL) the runner sends back as a
   Bearer token when calling ``POST /evaluation-jobs/:id/finalize``.
 * Local: only ``MODEL`` / ``ADAPTER`` (and optionally ``BASE_URL`` / ``API_KEY``)
-  are needed. Input files are discovered from the ``.tasks/`` directory and
-  result JSONs are written to ``.results/`` — no network calls are made.
+  are needed. Input files are the local paths in ``POOL_FILES`` (set by the
+  ``balsam-eval FILE...`` CLI) or are discovered from the ``.tasks/``
+  directory; result JSONs are written to ``.results/`` and no backend calls
+  are made.
 """
 
+import base64
 import os
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -57,6 +60,7 @@ class EvalConfig:
     llm_judge: list[str] = field(default_factory=list)
     llm_judge_provider: list[str] = field(default_factory=list)
     llm_judge_api_key: list[str] = field(default_factory=list)
+    judge_prompt_b64: Optional[str] = None
 
     @classmethod
     def from_env(cls) -> "EvalConfig":
@@ -90,6 +94,7 @@ class EvalConfig:
             llm_judge=cls._parse_csv_env("JUDGE_MODEL"),
             llm_judge_provider=cls._parse_csv_env("JUDGE_PROVIDER"),
             llm_judge_api_key=cls._parse_csv_env("JUDGE_API_KEY"),
+            judge_prompt_b64=os.getenv("JUDGE_PROMPT_B64"),
         )
 
     @staticmethod
@@ -120,7 +125,11 @@ class EvalConfig:
         return value
 
     def is_remote_job(self) -> bool:
-        """True when any remote-job configuration has been supplied."""
+        """True when any backend / GCS coordinate has been supplied.
+
+        ``POOL_FILES`` alone does not make a run remote: the CLI
+        (``balsam-eval FILE...``) passes local file paths through it.
+        """
         return any(
             (
                 self.api_host,
@@ -128,7 +137,6 @@ class EvalConfig:
                 self.job_id,
                 self.bucket,
                 self.results_path,
-                self.pool_files,
             )
         )
 
@@ -177,6 +185,18 @@ class EvalConfig:
         if self.concurrency > 1:
             args["num_concurrent"] = self.concurrency
         return args
+
+    def get_judge_prompt(self) -> Optional[str]:
+        """Rubric for this job's category, or None when it has none.
+
+        Decoded here, not in ``from_env``, so a bad value is reported as a failed job.
+        """
+        if not self.judge_prompt_b64:
+            return None
+        try:
+            return base64.b64decode(self.judge_prompt_b64, validate=True).decode("utf-8")
+        except ValueError as exc:
+            raise ValueError("JUDGE_PROMPT_B64 must contain base64-encoded UTF-8 text") from exc
 
     def get_evaluation_types_list(self) -> list[str]:
         """Split the comma-separated EVALUATION_TYPES env value into a list."""

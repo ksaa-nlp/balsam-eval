@@ -29,11 +29,11 @@ From the repository root, install the locked dependencies:
 uv sync --frozen
 ```
 
-`uv sync` creates `.venv` automatically. This project supports Python 3.11 or
-newer. To use a specific Python version, run:
+`uv sync` creates `.venv` automatically. This project requires Python 3.13,
+the same version as the runner image. To pick it explicitly, run:
 
 ```bash
-uv sync --python 3.12 --frozen
+uv sync --python 3.13 --frozen
 ```
 
 To install an optional integration, include its extra:
