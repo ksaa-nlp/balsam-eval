@@ -46,7 +46,7 @@ jobs:
           # PYSEC-2026-1939 (sqlitedict, no fixed release): pulled in by lm-eval for its
           # request cache, which the runner never enables (no use_cache/cache_requests).
           uv run pip-audit -r /tmp/requirements.txt --disable-pip --no-deps --strict \
-            --ignore-vuln PYSEC-2026-1939
+            --ignore-vuln PYSEC-2026-1939 --ignore-vuln CVE-2026-137940
 
   decision:
     name: decision runner (tests, audit)

@@ -253,6 +253,10 @@ class BaseLLMJudge(ABC):
     def get_evaluation_prompt(self) -> str:
         """Get the evaluation prompt template. Must be implemented by subclasses."""
 
+    def get_reference_free_prompt(self) -> str:
+        """Built-in prompt for items without a ground truth; only open-ended judges grade those."""
+        raise NotImplementedError(f"{type(self).__name__} requires a ground truth answer")
+
     @abstractmethod
     def normalize_score(self, raw_score: float) -> float:
         """
@@ -281,16 +285,22 @@ class BaseLLMJudge(ABC):
     ) -> Dict[str, Any]:
         """Evaluate using a single model with proper error handling."""
         # Create the prompt (per-call > instance-level > default)
+        has_reference = bool(reference_answer and reference_answer.strip())
         prompt = (
             custom_prompt
             or config.custom_prompt
             or self.custom_prompt
-            or self.get_evaluation_prompt()
+            or (
+                self.get_evaluation_prompt()
+                if has_reference
+                else self.get_reference_free_prompt()
+            )
         )
         prompt += f'\n\n[PROMPT]\n{question}\n[/PROMPT]\n'
         if context:
             prompt += f'\n[CONTEXT]\n{context}\n[/CONTEXT]\n'
-        prompt += f'[GROUND TRUTH]\n{reference_answer}\n[/GROUND TRUTH]\n'
+        if has_reference:
+            prompt += f'[GROUND TRUTH]\n{reference_answer}\n[/GROUND TRUTH]\n'
         prompt += f'[GENERATED OUTPUT]\n{given_answer}\n[/GENERATED OUTPUT]'
 
         try:
