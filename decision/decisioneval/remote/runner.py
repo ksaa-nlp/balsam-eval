@@ -24,7 +24,7 @@ from decisioneval.remote.execute import CircuitBroken, RunAborted, execute
 from decisioneval.remote.finalize import FinalizeError, finalize
 from decisioneval.remote.pools import PreparedPools, prepare_pools
 from decisioneval.remote.results import META_FILE, RUN_FILE, meta_document, pool_results
-from decisioneval.remote.storage import GcsStore, LocalStore, ObjectStore, S3Store, StorageError, join
+from decisioneval.remote.storage import LocalStore, ObjectStore, StorageError, bucket_store, join, leave_report
 from decisioneval.store import build_run, new_run_id, redact_secrets, scrub_key, scrub_logs
 from decisioneval.transforms.worker import TransformWorker
 from decisioneval.transport import ModelClient
@@ -199,7 +199,7 @@ def _encode(document: Any) -> bytes:
 def open_store(config: RemoteConfig) -> ObjectStore:
     if not config.bucket:
         return LocalStore(config.local_root)
-    return S3Store(config.bucket) if config.storage_provider == "s3" else GcsStore(config.bucket)
+    return bucket_store(config.bucket, config.storage_provider)
 
 
 def main(environ: Mapping[str, str] | None = None) -> int:
@@ -236,6 +236,7 @@ def main(environ: Mapping[str, str] | None = None) -> int:
             )
         except FinalizeError as exc:
             log.error("%s", exc)
+            leave_report(environ, exc.payload)
             return 3
     return 0 if report.succeeded else 1
 
@@ -263,3 +264,4 @@ def _report_unconfigured(environ: Mapping[str, str], reason: str) -> None:
         finalize(api_host, token, job_id, succeeded=False, error=reason)
     except FinalizeError as exc:
         log.error("%s", exc)
+        leave_report(environ, exc.payload)

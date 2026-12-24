@@ -31,6 +31,7 @@ from decisioneval.onboard.report import (
 )
 from decisioneval.onboard.synthesize import synthesize_stage
 from decisioneval.onboard.trial import ONBOARDING_FAILED
+from decisioneval.remote.storage import leave_report
 from decisioneval.store import scrub_logs
 from decisioneval.transforms.worker import TransformWorker
 from decisioneval.transport import ModelClient, RetryPolicy
@@ -97,6 +98,7 @@ def main(environ: Mapping[str, str] | None = None) -> int:
         send(report)
     except ReportError as exc:
         log.error("%s", exc)
+        leave_report(environ, exc.payload)
         return 3
     return 0 if report["outcome"] != "failed" else 1
 

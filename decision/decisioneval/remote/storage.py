@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
+
+
+log = logging.getLogger("decisioneval.remote")
 
 
 class StorageError(Exception):
@@ -162,6 +167,27 @@ class S3Store:
             return sorted(item["Key"] for page in pages for item in page.get("Contents", []))
         except Exception as exc:
             raise StorageError(f"could not list s3://{self.bucket_name}/{prefix}: {exc}") from exc
+
+
+def bucket_store(bucket: str, provider: str) -> ObjectStore:
+    return S3Store(bucket) if provider == "s3" else GcsStore(bucket)
+
+
+def leave_report(environ: Mapping[str, str], payload: bytes) -> None:
+    """Best-effort: keep a report the backend didn't take where its reconcile pass looks for it.
+
+    A backend with a private address can't be called from a build, but it can read the bucket.
+    """
+    bucket, path, build_id = (
+        (environ.get(name) or "").strip() for name in ("REPORTS_BUCKET", "REPORTS_PATH", "BUILD_ID")
+    )
+    if not (bucket and path and build_id):
+        return
+    try:
+        bucket_store(bucket, environ.get("STORAGE_PROVIDER") or "gcs").write_bytes(join(path, build_id), payload)
+        log.info("left the undelivered report in storage")
+    except StorageError as exc:
+        log.error("%s", exc)
 
 
 def _is_precondition_failure(exc: Exception) -> bool:

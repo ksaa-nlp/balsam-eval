@@ -335,6 +335,20 @@ def test_a_lost_progress_report_does_not_end_the_run(monkeypatch):
     assert code == 0 and [report["outcome"] for report in sent] == ["active"]
 
 
+def test_an_undeliverable_final_report_is_left_in_storage(monkeypatch):
+    from decisioneval.onboard.report import ReportError
+
+    left = []
+
+    def post(*args, **kwargs):
+        raise ReportError("timed out", b"{}")
+
+    monkeypatch.setattr(onboard_main, "post_report", post)
+    monkeypatch.setattr(onboard_main, "leave_report", lambda environ, payload: left.append(payload))
+    code = onboard_main.main({"ONBOARDING_RUN_ID": "6", "API_HOST": "https://10.0.0.1", "ONBOARD_TOKEN": "t"})
+    assert code == 3 and left == [b"{}"]
+
+
 def test_a_key_the_curl_parser_missed_still_never_reaches_a_prompt():
     from decisioneval.onboard.synthesize import _prompt
 
