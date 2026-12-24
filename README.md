@@ -69,6 +69,7 @@ The runner picks its mode from the env. There is no flag.
 | `BENCHMARK_VERSION_ID`  | remote  | Numeric benchmark-version id (informational).                           |
 | `STORAGE_PROVIDER`      | remote? | `gcs` (default) or `s3`. S3 uses the default AWS credential chain.      |
 | `GCLOUD_BUCKET`         | remote  | Bucket (GCS or S3) for pool files + result uploads.                     |
+| `REPORTS_BUCKET`, `REPORTS_PATH` | remote? | Where a report `API_HOST` can't take is stored, as `{REPORTS_PATH}/{BUILD_ID}`. |
 | `MEDIA_OBJECT_PREFIX`   | remote  | Authoritative GCS object prefix allowed for media, e.g. `development`. Backend must provide it. |
 | `RESULTS_PATH`          | remote  | Object-path prefix for result uploads (env-prefix included by backend). |
 | `POOL_FILES`            | both?   | Remote: comma-separated GCS object paths. Local: local file paths (set by the CLI). |
