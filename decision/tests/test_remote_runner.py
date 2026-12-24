@@ -11,8 +11,9 @@ from pathlib import Path
 import pytest
 
 from decisioneval.audit import audit_document
-from decisioneval.remote import runner
+from decisioneval.remote import runner, storage
 from decisioneval.remote.config import ConfigError, load_config
+from decisioneval.remote.finalize import FinalizeError
 from decisioneval.remote.results import META_FILE, POOL_METRICS, RUN_FILE, result_filename
 from decisioneval.remote.storage import LocalStore
 from decisioneval.transforms.adapter import content_hash, seed_adapter
@@ -297,6 +298,20 @@ def test_main_reports_a_broken_configuration_as_a_failed_job(server):
     assert code == 2
     body = [call for call in model.calls if call[0].startswith("/evaluation-jobs/")][0][2]
     assert body["outcome"] == "failed" and "REQUEST_CONFIG" in body["error"]
+
+
+def test_main_leaves_an_undeliverable_report_in_storage(tmp_path, monkeypatch):
+    def unreachable(*args, **kwargs):
+        raise FinalizeError("timed out", b'{"outcome": "failed"}')
+
+    monkeypatch.setattr(runner, "finalize", unreachable)
+    monkeypatch.setattr(storage, "bucket_store", lambda bucket, provider: LocalStore(tmp_path / provider / bucket))
+
+    code = runner.main({"API_HOST": "https://10.0.0.1", "FINALIZE_TOKEN": "t", "JOB_ID": "9", "BUILD_ID": "runner:1",
+                        "REPORTS_BUCKET": "b", "REPORTS_PATH": "uat/runner-reports", "STORAGE_PROVIDER": "s3"})
+
+    assert code == 2
+    assert (tmp_path / "s3/b/uat/runner-reports/runner:1").read_bytes() == b'{"outcome": "failed"}'
 
 
 # -- resuming -------------------------------------------------------------

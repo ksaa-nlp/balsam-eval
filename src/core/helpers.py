@@ -1,7 +1,9 @@
 """Helper utilities for dataset normalisation and object storage IO (GCS or S3)."""
 
+import json
 import logging
 import os
+import tempfile
 import unicodedata
 from typing import Any
 
@@ -78,6 +80,28 @@ def download_pool_file(
     logger.info(
         "Downloaded %s -> %s", object_uri(provider, bucket, object_path), dest_path
     )
+
+
+def leave_report(payload: dict[str, Any]) -> None:
+    """Best-effort: keep a report the backend didn't take where its reconcile pass looks for it.
+
+    A backend with a private address can't be called from a build, but it can read the bucket.
+    """
+    bucket, path, build_id = (
+        os.getenv(name, "").strip() for name in ("REPORTS_BUCKET", "REPORTS_PATH", "BUILD_ID")
+    )
+    if not (bucket and path and build_id):
+        return
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            local_path = os.path.join(directory, "report.json")
+            with open(local_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+            upload_result_file(
+                bucket, local_path, f"{path}/{build_id}", os.getenv("STORAGE_PROVIDER") or "gcs"
+            )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.error("Could not leave the undelivered report in storage: %s", exc)
 
 
 def upload_result_file(

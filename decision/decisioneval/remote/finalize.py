@@ -16,7 +16,11 @@ RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 
 
 class FinalizeError(Exception):
-    """The backend did not accept the outcome."""
+    """The backend did not accept the outcome; `payload` is the body it was sent."""
+
+    def __init__(self, message: str, payload: bytes = b""):
+        super().__init__(message)
+        self.payload = payload
 
 
 def finalize(
@@ -42,9 +46,10 @@ def finalize(
         payload["code"] = code
     if content_hash:
         payload["adapter_content_hash"] = content_hash
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         f"{api_host.rstrip('/')}/evaluation-jobs/{job_id}/finalize",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        data=body,
         method="POST",
         headers={
             "Content-Type": "application/json",
@@ -66,4 +71,4 @@ def finalize(
             last_error = str(exc)
         if attempt < attempts:
             sleep(backoff_s * attempt)
-    raise FinalizeError(f"finalize for job {job_id} ({outcome}) failed: {last_error}")
+    raise FinalizeError(f"finalize for job {job_id} ({outcome}) failed: {last_error}", body)

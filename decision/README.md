@@ -26,6 +26,9 @@ An adapter is a pair of JSONata transforms (request and response) plus where the
 - `ONBOARD_REQUEST_B64`: `{url, model, auth, redacted_request?, candidates[]}`.
 - `API_KEY`.
 
+**Undelivered reports** (both)
+- `REPORTS_BUCKET`, `REPORTS_PATH` and `BUILD_ID`: when `API_HOST` can't be reached, the report is stored at `{REPORTS_PATH}/{BUILD_ID}`, where the backend's reconcile pass picks it up.
+
 **Synthesis LLM** (the `synthesize` stage only). One generic set of variables. A local `.env` in the working directory fills in any that are unset.
 
 | Variable | Meaning |

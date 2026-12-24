@@ -215,6 +215,27 @@ def test_try_finalize_truncates_error_and_swallows_backend_failure(monkeypatch):
     assert finalize.call_args.kwargs["outcome"] is JobOutcome.FAILED
 
 
+def test_try_finalize_leaves_an_undelivered_report_in_storage(monkeypatch):
+    monkeypatch.setattr(run, "finalize_job", Mock(side_effect=RuntimeError("unreachable")))
+    for name, value in {"REPORTS_BUCKET": "bucket", "REPORTS_PATH": "uat/runner-reports",
+                        "BUILD_ID": "runner:1", "STORAGE_PROVIDER": "s3"}.items():
+        monkeypatch.setenv(name, value)
+    stored = {}
+
+    def upload(bucket, local_path, object_path, provider):
+        with open(local_path, encoding="utf-8") as handle:
+            stored[(provider, bucket, object_path)] = json.load(handle)
+
+    monkeypatch.setattr("src.core.helpers.upload_result_file", upload)
+    config = EvalConfig(api_host="https://api.example", finalize_token="token", job_id="7")
+
+    assert not run._try_finalize(config, JobOutcome.FAILED, "1 of 2", ["a.json"], "CODE", 2)
+    assert stored == {("s3", "bucket", "uat/runner-reports/runner:1"): {
+        "outcome": "failed", "error": "1 of 2", "code": "CODE",
+        "failed_pool_files": ["a.json"], "total_pool_files": 2,
+    }}
+
+
 def _remote_config():
     return EvalConfig(
         api_host="https://api.example",

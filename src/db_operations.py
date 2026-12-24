@@ -64,6 +64,27 @@ def _request_with_retry(
     ) from last_exc
 
 
+def finalize_payload(
+    *,
+    outcome: JobOutcome,
+    error: Optional[str] = None,
+    failed_pool_files: Optional[list[str]] = None,
+    code: Optional[str] = None,
+    total_pool_files: Optional[int] = None,
+) -> dict[str, Any]:
+    """Body of the finalize call; the failure fields are dropped on success."""
+    payload: dict[str, Any] = {"outcome": outcome.value}
+    if outcome == JobOutcome.FAILED and error:
+        payload["error"] = error
+    if outcome == JobOutcome.FAILED and failed_pool_files:
+        payload["failed_pool_files"] = list(failed_pool_files)
+        if total_pool_files:
+            payload["total_pool_files"] = total_pool_files
+    if outcome == JobOutcome.FAILED and code:
+        payload["code"] = code
+    return payload
+
+
 def finalize_job(
     *,
     api_host: str,
@@ -93,15 +114,13 @@ def finalize_job(
         total_pool_files: Number of pool files the job evaluated. Sent only
             with ``FAILED`` and ``failed_pool_files``.
     """
-    payload: dict[str, Any] = {"outcome": outcome.value}
-    if outcome == JobOutcome.FAILED and error:
-        payload["error"] = error
-    if outcome == JobOutcome.FAILED and failed_pool_files:
-        payload["failed_pool_files"] = list(failed_pool_files)
-        if total_pool_files:
-            payload["total_pool_files"] = total_pool_files
-    if outcome == JobOutcome.FAILED and code:
-        payload["code"] = code
+    payload = finalize_payload(
+        outcome=outcome,
+        error=error,
+        failed_pool_files=failed_pool_files,
+        code=code,
+        total_pool_files=total_pool_files,
+    )
 
     url = f"{api_host.rstrip('/')}/evaluation-jobs/{job_id}/finalize"
     headers = {

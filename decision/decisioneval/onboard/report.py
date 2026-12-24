@@ -29,7 +29,11 @@ class OnboardConfigError(ValueError):
 
 
 class ReportError(Exception):
-    """The backend did not accept the report."""
+    """The backend did not accept the report; `payload` is the body it was sent."""
+
+    def __init__(self, message: str, payload: bytes = b""):
+        super().__init__(message)
+        self.payload = payload
 
 
 @dataclass(frozen=True)
@@ -133,9 +137,10 @@ def post_report(
     opener: Callable[..., Any] = urllib.request.urlopen,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    body = redact(_clipped(scrub_key(report, key)), key)
     request = urllib.request.Request(
         f"{api_host.rstrip('/')}/onboarding-runs/{run_id}/report",
-        data=redact(_clipped(scrub_key(report, key)), key),
+        data=body,
         method="POST",
         headers={
             "Content-Type": "application/json",
@@ -156,4 +161,4 @@ def post_report(
             last = str(exc)
         if attempt < attempts:
             sleep(backoff_s * attempt)
-    raise ReportError(f"onboarding report for run {run_id} failed: {last}")
+    raise ReportError(f"onboarding report for run {run_id} failed: {last}", body)

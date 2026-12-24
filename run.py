@@ -45,8 +45,8 @@ from src.core.common import (
 from src.core.config import EvalConfig
 from src.core.egress import guard_url
 from src.core.redaction import SecretRedactionFilter, redact
-from src.core.helpers import download_pool_file, upload_result_file
-from src.db_operations import JobOutcome, finalize_job
+from src.core.helpers import download_pool_file, leave_report, upload_result_file
+from src.db_operations import JobOutcome, finalize_job, finalize_payload
 from src.task import LMHDataset
 
 TEMP_DIR = ".temp"
@@ -318,14 +318,15 @@ def _try_finalize(
         return True
     if not api_host.lower().startswith("https://"):
         logger.warning("API_HOST is not https; the finalize token is sent in cleartext")
+    # Redact before cutting, so a cut can't leave half a key behind.
+    safe_error = redact(error)[:4000] if error else None
     try:
         finalize_job(
             api_host=api_host,
             finalize_token=config.finalize_token or "",
             job_id=config.job_id or "",
             outcome=outcome,
-            # Redact before cutting, so a cut can't leave half a key behind.
-            error=redact(error)[:4000] if error else None,
+            error=safe_error,
             failed_pool_files=failed_pool_files,
             code=code,
             total_pool_files=total_pool_files,
@@ -333,6 +334,15 @@ def _try_finalize(
         return True
     except Exception as finalize_exc:  # pylint: disable=broad-exception-caught
         logger.warning("Finalize call failed (%s): %s", outcome.value, finalize_exc)
+        leave_report(
+            finalize_payload(
+                outcome=outcome,
+                error=safe_error,
+                failed_pool_files=failed_pool_files,
+                code=code,
+                total_pool_files=total_pool_files,
+            )
+        )
         return False
 
 
