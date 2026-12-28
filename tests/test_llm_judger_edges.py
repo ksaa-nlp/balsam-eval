@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
+from src.adapters.chat import openai
 from src.llm_judger import base_llm_judge as base
 from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
 from src.llm_judger.mcq_llm_judge import MCQLLMJudge
@@ -121,6 +122,27 @@ def test_call_model_adapter_retries_empty_text_response(monkeypatch):
         base.call_model_adapter_with_retry(adapter, "prompt", max_retries=2)
 
     assert sleep.call_args_list == [call(1)]
+
+
+@pytest.mark.parametrize(
+    ("replies", "score"),
+    [
+        (["", '{"score": 1, "explanation": "recovered"}'], 1),
+        (["", "", ""], None),
+    ],
+)
+def test_judge_retries_empty_reply_rejected_by_adapter(replies, score, monkeypatch):
+    monkeypatch.setattr(base.time, "sleep", MagicMock())
+    parent = MagicMock(side_effect=[[reply] for reply in replies])
+    monkeypatch.setattr(openai.OpenAIChatCompletion, "generate_until", parent)
+    adapter = openai.OpenAIAudioLM(model="judge")
+
+    if score is None:
+        with pytest.raises(RuntimeError, match="unable to get a valid response after 3"):
+            base.call_model_adapter_with_retry(adapter, "prompt")
+    else:
+        assert base.call_model_adapter_with_retry(adapter, "prompt")["score"] == score
+    assert parent.call_count == len(replies)
 
 
 @pytest.mark.parametrize(
