@@ -22,6 +22,7 @@ from lm_eval.api.registry import get_model
 from tqdm import tqdm
 
 import src.adapters  # noqa: F401  pylint: disable=unused-import
+from src.adapters.chat._provider_utils import EmptyGenerationError
 from src.adapters.chat._retry import is_retryable_error
 
 # Setup logging
@@ -203,7 +204,9 @@ def call_model_adapter_with_retry(
 
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error("Model call error (attempt %d): %s", attempt+1, e)
-            if not is_retryable_error(e, provider=provider):
+            if not isinstance(e, EmptyGenerationError) and not is_retryable_error(
+                e, provider=provider
+            ):
                 raise
 
         if attempt + 1 < max_retries:

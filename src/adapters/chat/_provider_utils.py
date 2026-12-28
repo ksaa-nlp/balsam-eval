@@ -12,6 +12,10 @@ from PIL import Image
 from lm_eval.models.api_models import LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER
 
 
+class EmptyGenerationError(RuntimeError):
+    """The provider answered without usable text; asking again can succeed."""
+
+
 def validate_generation_results(
     results: list[Any], expected_count: int, provider: str
 ) -> list[str]:
@@ -26,7 +30,7 @@ def validate_generation_results(
         or not result.strip()
         for result in results
     ):
-        raise RuntimeError(f"{provider} returned missing or invalid predictions")
+        raise EmptyGenerationError(f"{provider} returned missing or invalid predictions")
     return results
 
 
