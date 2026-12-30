@@ -15,6 +15,7 @@ from typing import Any, Dict
 import numpy as np
 from lm_eval.api.registry import get_aggregation, get_metric_aggregation
 
+from src.metrics.llm_judge_metric import get_judge_results
 from src.metrics_registry import get_metrics_registry
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,8 @@ class ResultProcessor:
                             f"Invalid per-question metric value for {metric_name}"
                         )
                     question_scores[metric_name] = score
+                    if metric_name == "llm_as_judge":
+                        sample["judge_results"] = get_judge_results(sample[metric_name])
                 sample["scores"] = question_scores
 
     def _calculate_average_scores(self, results: Dict[str, Any]) -> Dict[str, float]:

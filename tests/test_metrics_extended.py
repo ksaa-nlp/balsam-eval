@@ -11,6 +11,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from src import metrics_registry as registry_module
+from src.llm_judger import base_llm_judge
 from src.metrics_registry import BaseMetric, MetricConfig, MetricsRegistry
 
 
@@ -524,9 +525,9 @@ def test_normalize_mcq_answer_preserves_answer_without_options():
 
 def test_llm_judge_aggregation_routes_mcq_and_generative_items(monkeypatch):
     mcq = Mock()
-    mcq.evaluate_answer.return_value = {"overall_score": 1.0}
+    mcq.evaluate_answer.return_value = {"overall_score": 1.0, "model_results": []}
     generative = Mock()
-    generative.evaluate_answer.return_value = {"overall_score": 0.33333}
+    generative.evaluate_answer.return_value = {"overall_score": 0.33333, "model_results": []}
     monkeypatch.setattr(llm_judge_metric, "_get_mcq_judge", Mock(return_value=mcq))
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=generative))
 
@@ -569,7 +570,7 @@ def test_llm_judge_aggregation_fails_when_judge_unavailable(monkeypatch):
 @pytest.mark.parametrize("gold", ["", "   ", None])
 def test_llm_judge_scores_generative_item_without_reference(monkeypatch, gold):
     judge = Mock()
-    judge.evaluate_answer.return_value = {"overall_score": 0.5}
+    judge.evaluate_answer.return_value = {"overall_score": 0.5, "model_results": []}
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=judge))
 
     assert llm_judge_metric.compute_llm_judge_aggregation(
@@ -615,7 +616,7 @@ def test_llm_judge_aggregation_scores_empty_prediction_as_zero(monkeypatch):
 
 def test_llm_judge_aggregation_preserves_legitimate_zero(monkeypatch):
     judge = Mock()
-    judge.evaluate_answer.return_value = {"overall_score": 0.0}
+    judge.evaluate_answer.return_value = {"overall_score": 0.0, "model_results": []}
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=judge))
 
     assert llm_judge_metric.compute_llm_judge_aggregation(
@@ -632,7 +633,7 @@ def test_llm_judge_aggregation_preserves_legitimate_zero(monkeypatch):
 @pytest.mark.parametrize("score", [True, float("nan"), float("inf")])
 def test_llm_judge_rejects_invalid_overall_scores(monkeypatch, score):
     judge = Mock()
-    judge.evaluate_answer.return_value = {"overall_score": score}
+    judge.evaluate_answer.return_value = {"overall_score": score, "model_results": []}
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=judge))
 
     with pytest.raises(RuntimeError, match="invalid overall score"):
@@ -644,7 +645,7 @@ def test_llm_judge_rejects_invalid_overall_scores(monkeypatch, score):
 @pytest.mark.parametrize(("judge_score", "expected"), [(-0.5, 0.0), (1.5, 1.0)])
 def test_llm_judge_aggregation_clamps_scores(monkeypatch, judge_score, expected):
     judge = Mock()
-    judge.evaluate_answer.return_value = {"overall_score": judge_score}
+    judge.evaluate_answer.return_value = {"overall_score": judge_score, "model_results": []}
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=judge))
 
     result = llm_judge_metric.compute_llm_judge_aggregation(
@@ -656,7 +657,7 @@ def test_llm_judge_aggregation_clamps_scores(monkeypatch, judge_score, expected)
 
 def test_llm_judge_aggregation_fails_when_required_mcq_judge_unavailable(monkeypatch):
     generative = Mock()
-    generative.evaluate_answer.return_value = {"overall_score": 0.5}
+    generative.evaluate_answer.return_value = {"overall_score": 0.5, "model_results": []}
     monkeypatch.setattr(llm_judge_metric, "_get_mcq_judge", Mock(return_value=None))
     monkeypatch.setattr(llm_judge_metric, "_get_generative_judge", Mock(return_value=generative))
 
@@ -668,6 +669,57 @@ def test_llm_judge_aggregation_fails_when_required_mcq_judge_unavailable(monkeyp
             ]
         )
     generative.evaluate_answer.assert_not_called()
+
+
+def test_get_judge_results_keeps_every_judge_without_asking_again(monkeypatch):
+    replies = [
+        {"score": 0.5, "explanation": "misses\x00 the date\ud83d", "attempts": 1},
+        {"score": 1, "explanation": "مكتملة", "attempts": 3},
+    ]
+    call = Mock(side_effect=replies)
+    monkeypatch.setattr(base_llm_judge, "create_model_adapter", Mock())
+    monkeypatch.setattr(base_llm_judge, "call_model_adapter_with_retry", call)
+    monkeypatch.setenv("JUDGE_MODEL", "first,second")
+    monkeypatch.setenv("JUDGE_PROVIDER", "openai,gemini")
+    item = ("question", "gold", "pred", None, None)
+
+    assert llm_judge_metric.compute_llm_judge_aggregation([item]) == 0.75
+    assert llm_judge_metric.get_judge_results(item) == [
+        {
+            "model": "first", "provider": "openai", "score": 0.5, "raw_score": 0.5,
+            "attempts": 1, "explanation": "misses the date",
+        },
+        {
+            "model": "second", "provider": "gemini", "score": 1.0, "raw_score": 1,
+            "attempts": 3, "explanation": "مكتملة",
+        },
+    ]
+    assert call.call_count == 2
+
+
+def test_get_judge_results_shows_raw_score_an_mcq_judge_should_not_give(monkeypatch):
+    reply = {"score": 0.5, "explanation": "half right", "attempts": 1}
+    monkeypatch.setattr(base_llm_judge, "create_model_adapter", Mock())
+    monkeypatch.setattr(
+        base_llm_judge, "call_model_adapter_with_retry", Mock(return_value=reply)
+    )
+    monkeypatch.setenv("JUDGE_MODEL", "judge")
+    monkeypatch.setenv("JUDGE_PROVIDER", "openai")
+    item = ("question", "A", "B", ["alpha", "beta"], None)
+
+    assert llm_judge_metric.compute_llm_judge_aggregation([item]) == 0.0
+    (result,) = llm_judge_metric.get_judge_results(item)
+    assert (result["score"], result["raw_score"]) == (0.0, 0.5)
+
+
+def test_get_judge_results_explains_an_empty_answer():
+    item = ("question", "gold", " ", None, None)
+
+    assert llm_judge_metric.compute_llm_judge_aggregation([item]) == 0.0
+    (result,) = llm_judge_metric.get_judge_results(item)
+    assert result["model"] is None
+    assert result["attempts"] == 0
+    assert "empty answer" in result["explanation"]
 
 
 def test_llm_judge_process_results_and_metric_export():

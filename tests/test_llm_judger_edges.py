@@ -51,7 +51,7 @@ def test_call_model_adapter_uses_fallback_methods(method_name):
 
     result = base.call_model_adapter_with_retry(adapter, "prompt", max_retries=1)
 
-    assert result == {"score": 1, "explanation": "ok"}
+    assert result == {"score": 1, "explanation": "ok", "attempts": 1}
     method.assert_called_once_with("prompt")
 
 
@@ -65,6 +65,7 @@ def test_call_model_adapter_stringifies_unknown_response_objects():
     assert base.call_model_adapter_with_retry(adapter, "prompt", max_retries=1) == {
         "score": 0.5,
         "explanation": "stringified",
+        "attempts": 1,
     }
 
 
@@ -83,6 +84,7 @@ def test_call_model_adapter_retries_call_exception_then_succeeds(monkeypatch):
     result = base.call_model_adapter_with_retry(adapter, "prompt", max_retries=2)
 
     assert result["explanation"] == "recovered"
+    assert result["attempts"] == 2
     sleep.assert_called_once_with(1)
 
 
@@ -183,7 +185,7 @@ def test_single_model_prompt_fallback_precedence(
 ):
     config = base.ModelConfig("judge", custom_prompt=config_prompt)
     judge = build_judge(configs=[config], custom_prompt=instance_prompt)
-    call = MagicMock(return_value={"score": 0, "explanation": "no"})
+    call = MagicMock(return_value={"score": 0, "explanation": "no", "attempts": 1})
     monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
 
     judge._evaluate_single_model(
