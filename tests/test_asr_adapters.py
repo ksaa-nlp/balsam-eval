@@ -164,6 +164,7 @@ def test_openai_transcription_sends_representative_payload():
     assert model._transcribe_audio(b"wav") == "transcript"
     payload = create.call_args.kwargs
     assert payload["model"] == "whisper"
+    assert payload["response_format"] == "json"
     assert payload["language"] == "ar"
     assert payload["file"].name == "audio.wav"
 
