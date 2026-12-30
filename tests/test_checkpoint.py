@@ -12,6 +12,8 @@ from src import evaluation
 from src.core import checkpoint as checkpoint_module
 from src.core.checkpoint import Checkpoint, run_all, use
 from src.core.helpers import read_objects, write_object
+from src.llm_judger import base_llm_judge as base
+from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
 
 PREFIX = "dev/evaluations/7/_checkpoint/pool-1"
 SETTINGS = {"adapter": "openai", "model": "m", "base_url": "https://x", "is_reasoning": "0"}
@@ -151,6 +153,58 @@ def test_local_run_leaves_the_model_alone():
     model = FakeModel()
     with evaluation._saved_answers(model, SETTINGS):
         assert "generate_until" not in vars(model)
+
+
+# --- judges -------------------------------------------------------------------
+
+
+def judge_answer(monkeypatch, replies, *, rubric=None, max_output_tokens=None, answer="given"):
+    """One runner build judging one answer; returns the judges asked."""
+    asked = []
+
+    def call(adapter, _prompt, **_kwargs):
+        asked.append(adapter)
+        if isinstance(replies[adapter], Exception):
+            raise replies[adapter]
+        return {"score": replies[adapter], "explanation": "why", "attempts": 1}
+
+    monkeypatch.setattr(base, "create_model_adapter", lambda config: config.name)
+    monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
+    judge = GenerativeLLMJudge(
+        model_configs=[
+            base.ModelConfig(name=name, provider="local", max_output_tokens=max_output_tokens)
+            for name in replies
+        ]
+    )
+    with use(Checkpoint("bucket", PREFIX, "s3")):
+        try:
+            score = judge.evaluate_answer("q", "ref", answer, custom_prompt=rubric)["overall_score"]
+        except RuntimeError:
+            score = None
+    return asked, score
+
+
+def test_retry_asks_only_the_judge_that_failed(s3, monkeypatch):
+    assert judge_answer(monkeypatch, {"a": 1.0, "b": RuntimeError("empty")}) == (["a", "b"], None)
+    assert judge_answer(monkeypatch, {"a": 0.0, "b": 0.5}) == (["b"], 0.75)
+    assert judge_answer(monkeypatch, {"a": 0.0, "b": 0.0}) == ([], 0.75)
+
+
+@pytest.mark.parametrize(
+    "change", [{"rubric": "Be strict."}, {"max_output_tokens": 5}, {"answer": "another"}]
+)
+def test_changed_judging_asks_the_judge_again(s3, monkeypatch, change):
+    judge_answer(monkeypatch, {"a": 1.0})
+    assert judge_answer(monkeypatch, {"a": 0.5}, **change) == (["a"], 0.5)
+
+
+def test_replaced_judge_leaves_the_other_scores_and_answers_kept(s3, monkeypatch):
+    model = FakeModel()
+    ask(model, [request("q")])
+    judge_answer(monkeypatch, {"a": 1.0, "b": 1.0})
+    assert judge_answer(monkeypatch, {"a": 0.0, "c": 0.5}) == (["c"], 0.75)
+    ask(model, [request("q")])
+    assert model.asked == ["q"]
 
 
 # --- carrying on --------------------------------------------------------------
