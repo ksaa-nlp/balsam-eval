@@ -2,15 +2,155 @@
 
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
+import numpy as np
 import pytest
+from PIL import Image
 
+from src import evaluation
 from src.core import checkpoint as checkpoint_module
-from src.core.checkpoint import Checkpoint, run_all
+from src.core.checkpoint import Checkpoint, run_all, use
 from src.core.helpers import read_objects, write_object
 
 PREFIX = "dev/evaluations/7/_checkpoint/pool-1"
+SETTINGS = {"adapter": "openai", "model": "m", "base_url": "https://x", "is_reasoning": "0"}
+
+
+class FakeModel:
+    """Answers each question once per request, failing the ones listed in ``failing``."""
+
+    def __init__(self, failing=(), concurrent=1):
+        self.failing = set(failing)
+        self.asked = []
+        self._concurrent = concurrent
+
+    def generate_until(self, requests):
+        (request,) = requests
+        question = request.args[0]
+        self.asked.append(question)
+        if question in self.failing:
+            raise RuntimeError(f"no answer to {question}")
+        return [f"answer {len(self.asked)} to {question}"]
+
+
+def request(question, media=None, **gen_kwargs):
+    args = (question, {"until": [], "max_tokens": 10, **gen_kwargs})
+    return SimpleNamespace(args=args if media is None else (*args, media))
+
+
+def ask(model, requests, settings=SETTINGS):
+    """One runner build: load what is saved, then answer every request."""
+    with use(Checkpoint("bucket", PREFIX, "s3")), evaluation._saved_answers(model, settings):
+        return model.generate_until(requests)
+
+
+def test_retry_asks_only_the_questions_without_an_answer(s3):
+    questions = [request(f"q{n}") for n in range(10)]
+    first = FakeModel(failing={"q3", "q7"}, concurrent=4)
+    with pytest.raises(RuntimeError, match=r"no answer to q\d \(2 of 10 failed, 8 saved"):
+        ask(first, questions)
+    assert sorted(first.asked) == [f"q{n}" for n in range(10)]
+
+    retry = FakeModel()
+    answers = ask(retry, questions)
+
+    assert retry.asked == ["q3", "q7"]
+    assert [answer.split(" to ")[1] for answer in answers] == [f"q{n}" for n in range(10)]
+
+    completed = FakeModel()
+    assert ask(completed, questions) == answers
+    assert completed.asked == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"adapter": "gemini"}, {"model": "m2"}, {"base_url": "https://y"}, {"is_reasoning": "1"}],
+)
+def test_changed_model_settings_start_over(s3, change):
+    ask(FakeModel(), [request("q")])
+    changed = FakeModel()
+    ask(changed, [request("q")], {**SETTINGS, **change})
+    assert changed.asked == ["q"]
+
+
+def test_changed_max_tokens_start_over(s3):
+    ask(FakeModel(), [request("q")])
+    changed = FakeModel()
+    ask(changed, [request("q", max_tokens=20)])
+    assert changed.asked == ["q"]
+
+
+def test_run_lm_eval_ignores_the_api_key_and_parallelism(s3, monkeypatch):
+    model = FakeModel()
+    monkeypatch.setattr(
+        evaluation.lm_eval.evaluator,
+        "simple_evaluate",
+        lambda **kwargs: {"results": kwargs["model"].generate_until([request("q")])},
+    )
+    for api_key, concurrent in (("old", 8), ("new", 1)):
+        job = evaluation.SingleFileEvaluationJob(
+            task_name="task",
+            category="c",
+            task_id="t",
+            source_pool_path="pool.json",
+            adapter="openai",
+            model_args={"model": "m", "api_key": api_key, "num_concurrent": concurrent},
+            model=model,
+            result_filename="r.json",
+            results_dir=".results",
+        )
+        with use(Checkpoint("bucket", PREFIX, "s3")):
+            assert job._run_lm_eval()["results"] == ["answer 1 to q"]
+    assert model.asked == ["q"]
+
+
+def test_identical_questions_keep_their_own_answers(s3):
+    model = FakeModel()
+    answers = ask(model, [request("q"), request("q")])
+    assert answers == ["answer 1 to q", "answer 2 to q"]
+    assert ask(model, [request("q"), request("q")]) == answers
+    assert len(model.asked) == 2
+
+
+@pytest.mark.parametrize(
+    ("media", "other"),
+    [
+        ({"visual": [Image.new("RGB", (2, 2), "red")]}, {"visual": [Image.new("RGB", (2, 2), "blue")]}),
+        (
+            {"audio": [{"array": np.zeros(4), "sampling_rate": 16000}]},
+            {"audio": [{"array": np.ones(4), "sampling_rate": 16000}]},
+        ),
+    ],
+)
+def test_same_text_with_other_media_is_another_question(s3, media, other):
+    model = FakeModel()
+    ask(model, [request("<media>", media)])
+    ask(model, [request("<media>", media)])
+    assert len(model.asked) == 1
+    ask(model, [request("<media>", other)])
+    assert len(model.asked) == 2
+
+
+def test_media_questions_are_asked_one_at_a_time(s3, monkeypatch):
+    workers = Mock()
+    monkeypatch.setattr(evaluation, "run_all", workers)
+    model = FakeModel(concurrent=8)
+    ask(model, [request("text")])
+    ask(model, [request("<image>", {"visual": []})])
+    assert [call.kwargs["workers"] for call in workers.call_args_list] == [8, 1]
+
+
+def test_model_is_restored_after_each_file(s3):
+    model = FakeModel()
+    ask(model, [request("q")])
+    assert "generate_until" not in vars(model)
+
+
+def test_local_run_leaves_the_model_alone():
+    model = FakeModel()
+    with evaluation._saved_answers(model, SETTINGS):
+        assert "generate_until" not in vars(model)
 
 
 # --- carrying on --------------------------------------------------------------
@@ -73,7 +213,26 @@ def test_calls_in_flight_finish_after_the_run_stops(monkeypatch):
 # --- storage ------------------------------------------------------------------
 
 
-# --- storage ------------------------------------------------------------------
+def test_unreadable_checkpoint_fails_before_asking_anything(s3, monkeypatch):
+    ask(FakeModel(), [request("q")])
+    monkeypatch.setattr(s3, "get_object", Mock(side_effect=OSError("denied")))
+    model = FakeModel()
+    with pytest.raises(OSError, match="denied"):
+        ask(model, [request("q")])
+    assert model.asked == []
+
+
+def test_failed_save_warns_and_keeps_the_run_going(s3, monkeypatch, caplog):
+    monkeypatch.setattr(s3, "put_object", Mock(side_effect=OSError("slow down")))
+    assert ask(FakeModel(), [request("q")]) == ["answer 1 to q"]
+    assert "Could not save a reply" in caplog.text
+
+
+def test_saved_names_stay_out_of_the_backend_zip(s3):
+    ask(FakeModel(), [request("q")])
+    (name,) = s3.objects
+    assert name.startswith(f"{PREFIX}/")
+    assert not name.endswith(".json")
 
 
 def test_another_pool_file_with_a_longer_name_is_not_loaded(s3):
