@@ -19,8 +19,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from lm_eval.api import registry as le_registry
 from lm_eval.api.registry import register_aggregation, register_metric
-from tqdm import tqdm
 
+from src.core.checkpoint import run_all
 from src.core.egress import guard_url
 from src.llm_judger.base_llm_judge import ModelConfig
 from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
@@ -283,9 +283,10 @@ def compute_llm_judge_aggregation(items: List[JudgeItem]) -> float:
     keys = [_judge_cache_key(item) for item in items]
     uncached = [item for item, key in zip(items, keys) if key not in _JUDGE_SCORE_CACHE]
 
-    for item in tqdm(uncached, desc="LLM-as-judge", unit="sample", disable=not uncached):
-        key = _judge_cache_key(item)
-        _JUDGE_SCORE_CACHE[key] = _score_judge_item(item)
+    def score(item: JudgeItem) -> None:
+        _JUDGE_SCORE_CACHE[_judge_cache_key(item)] = _score_judge_item(item)
+
+    run_all(score, uncached, desc="LLM-as-judge")
 
     scores = [_JUDGE_SCORE_CACHE[key][0] for key in keys]
 
