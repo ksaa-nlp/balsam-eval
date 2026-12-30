@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 # (question, gold, pred, mcq_options | None, custom_prompt | None)
 JudgeItem = Tuple[str, Any, Any, Optional[list], Optional[str]]
 JudgeCacheKey = Tuple[str, str, str, Tuple[str, ...], Optional[str]]
-_JUDGE_SCORE_CACHE: dict[JudgeCacheKey, float] = {}
+# One entry per judge: model, provider, score, raw_score, attempts, explanation.
+JudgeResults = List[Dict[str, Any]]
+_JUDGE_SCORE_CACHE: dict[JudgeCacheKey, Tuple[float, JudgeResults]] = {}
 
 
 def _parse_csv_env(name: str) -> list[str]:
@@ -203,7 +205,12 @@ def _judge_cache_key(item: JudgeItem) -> JudgeCacheKey:
     return str(question), str(gold), str(pred), options, custom_prompt
 
 
-def _score_judge_item(item: JudgeItem) -> float:
+def _storable_text(text: str) -> str:
+    """Drop NUL and lone surrogates: Postgres or UTF-8 rejects them, failing a scored job."""
+    return text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+
+def _score_judge_item(item: JudgeItem) -> Tuple[float, JudgeResults]:
     question, gold, pred, mcq_options, custom_prompt = item
     has_reference = not (gold is None or (isinstance(gold, str) and not gold.strip()))
     # Open-ended items may be judged by rubric alone; MCQ needs the correct choice.
@@ -211,7 +218,16 @@ def _score_judge_item(item: JudgeItem) -> float:
         raise ValueError("LLM judge item is missing its reference answer")
     if pred is None or (isinstance(pred, str) and not pred.strip()):
         logger.warning("LLM judge received an empty prediction; assigning score 0")
-        return 0.0
+        return 0.0, [
+            {
+                "model": None,
+                "provider": None,
+                "score": 0.0,
+                "raw_score": None,
+                "attempts": 0,
+                "explanation": "The evaluated model returned an empty answer, so no judge was called.",
+            }
+        ]
 
     ref = (gold if isinstance(gold, str) else str(gold)) if has_reference else ""
     answer = str(pred)
@@ -248,7 +264,18 @@ def _score_judge_item(item: JudgeItem) -> float:
         or not math.isfinite(score)
     ):
         raise RuntimeError("LLM judge returned an invalid overall score")
-    return clamp_score(score)
+    judge_results = [
+        {
+            "model": judged["model"],
+            "provider": judged["provider"],
+            "score": judged["score"],
+            "raw_score": judged["raw_score"],
+            "attempts": judged["attempts"],
+            "explanation": _storable_text(judged["explanation"]),
+        }
+        for judged in result["model_results"]
+    ]
+    return clamp_score(score), judge_results
 
 
 def compute_llm_judge_aggregation(items: List[JudgeItem]) -> float:
@@ -260,11 +287,16 @@ def compute_llm_judge_aggregation(items: List[JudgeItem]) -> float:
         key = _judge_cache_key(item)
         _JUDGE_SCORE_CACHE[key] = _score_judge_item(item)
 
-    scores = [_JUDGE_SCORE_CACHE[key] for key in keys]
+    scores = [_JUDGE_SCORE_CACHE[key][0] for key in keys]
 
     avg = round(clamp_score(mean(scores)), 4)
     logger.info("LLM-as-judge average: %.4f (%d samples)", avg, len(scores))
     return avg
+
+
+def get_judge_results(item: JudgeItem) -> JudgeResults:
+    """What each judge answered for an item that ``compute_llm_judge_aggregation`` scored."""
+    return _JUDGE_SCORE_CACHE[_judge_cache_key(item)][1]
 
 
 if "llm_as_judge_agg" not in le_registry.AGGREGATION_REGISTRY:

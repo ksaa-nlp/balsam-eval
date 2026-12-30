@@ -195,6 +195,7 @@ def call_model_adapter_with_retry(
                     return {
                         "score": score,
                         "explanation": explanation,
+                        "attempts": attempt + 1,
                     }
 
                 logger.warning("Missing keys in parsed output (attempt %d): %s", attempt+1, parsed)
@@ -344,7 +345,8 @@ Your output must be *only* a JSON object containing two keys:
                 "score": norm_score,
                 "raw_score": raw_score,
                 "passed": passed,
-                "explanation": explanation
+                "explanation": explanation,
+                "attempts": result["attempts"],
             }
 
         except Exception:
