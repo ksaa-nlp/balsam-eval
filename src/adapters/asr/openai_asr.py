@@ -166,7 +166,7 @@ class OpenAIWhisperLM(LM):
                 kwargs: dict[str, Any] = {
                     "model": self.model_name,
                     "file": buf,
-                    "response_format": "text",
+                    "response_format": "json",
                     "temperature": self.temperature,
                 }
                 if self.language:

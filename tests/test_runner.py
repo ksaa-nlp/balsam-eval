@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
+import requests
 
 import run
 from src.core.config import EvalConfig
@@ -294,6 +295,39 @@ def test_run_reports_no_files_and_evaluation_failure(monkeypatch):
         code=None,
         total_pool_files=1,
     )
+
+
+def _raised_from(message, cause):
+    error = RuntimeError(message)
+    error.__cause__ = cause
+    return error
+
+
+def _http_error(body):
+    response = requests.Response()
+    response.status_code = 400
+    response._content = body
+    return requests.HTTPError("400 Client Error", response=response)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (KeyError("visual"), "'visual'"),
+        (
+            _raised_from("a (1 of 2 failed)", _raised_from("a", ValueError("text refused"))),
+            "a (1 of 2 failed): text refused",
+        ),
+        (
+            _raised_from("400 Client Error (1 of 2 failed)", _http_error(b"no audio here")),
+            "400 Client Error (1 of 2 failed): no audio here",
+        ),
+        (_http_error(b""), "400 Client Error"),
+    ],
+    ids=["no cause", "deepest cause", "provider reply", "empty provider reply"],
+)
+def test_error_text_includes_what_the_provider_answered(error, expected):
+    assert run._error_text(error) == expected
 
 
 def test_run_keeps_evaluating_and_uploading_after_one_file_fails(monkeypatch):

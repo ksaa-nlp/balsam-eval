@@ -31,6 +31,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
+import requests
 from dotenv import load_dotenv
 
 from src.core.checkpoint import Checkpoint, use
@@ -405,9 +406,10 @@ def _run() -> int:
             logger.info("Completed: %s", source)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             # Keep going: one bad dataset must not discard the files that score.
-            logger.error("Failed to evaluate %s: %s", source, exc)
+            error = _error_text(exc)
+            logger.error("Failed to evaluate %s: %s", source, error)
             logger.error("Traceback:\n%s", traceback.format_exc())
-            failures.append((source, str(exc)))
+            failures.append((source, error))
 
     if failures:
         _log_job_end(False)
@@ -428,6 +430,21 @@ def _run() -> int:
 
 
 PARTIAL_POOL_FAILURE_CODE = "EVALUATION_PARTIAL_POOL_FAILURE"
+
+
+def _error_text(exc: BaseException) -> str:
+    """The error plus the provider's own answer, which adapters keep only as its cause."""
+    cause = exc
+    while cause.__cause__:
+        cause = cause.__cause__
+    details = [str(cause)]
+    if isinstance(cause, requests.HTTPError) and cause.response is not None:
+        details.append(cause.response.text[:500])
+    text = str(exc)
+    for detail in details:
+        if detail not in text:
+            text += f": {detail}"
+    return text
 
 
 def _failure_message(failures: list[tuple[str, str]], total: int) -> str:
