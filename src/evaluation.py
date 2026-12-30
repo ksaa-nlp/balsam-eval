@@ -6,6 +6,8 @@ and produces exactly one result JSON.
 
 import logging
 import os
+from collections import Counter
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
@@ -14,6 +16,7 @@ import lm_eval.evaluator
 import lm_eval.models  # noqa: F401  pylint: disable=unused-import  # registers models
 import lm_eval.tasks
 import lm_eval.utils
+import numpy as np
 import requests
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from lm_eval.api.registry import get_model
@@ -22,6 +25,7 @@ import src.adapters  # noqa: F401  pylint: disable=unused-import  # registers ad
 import src.metrics  # noqa: F401  pylint: disable=unused-import  # registers custom metrics
 from src.adapter_config import API_KEY_ENV_BY_ADAPTER, ASR_ADAPTERS
 from src.adapters.utils import get_max_tokens_config
+from src.core.checkpoint import active, fingerprint, run_all
 from src.processors.result_processing import ResultProcessor
 
 logger = logging.getLogger(__name__)
@@ -100,6 +104,58 @@ def _lm_eval_compatibility_patches():
     finally:
         Path.relative_to = original_relative_to  # type: ignore[method-assign]
         requests.post = original_post  # type: ignore[assignment]
+
+
+def _media_parts(args: tuple[Any, ...]) -> Iterator[Any]:
+    """Image and audio content: the prompt text only holds an ``<image>`` placeholder."""
+    media = args[2] if len(args) > 2 else {}
+    for image in media.get("visual") or []:
+        yield from (image.mode, image.size, image.tobytes())
+    for audio in media.get("audio") or []:
+        yield from (audio["sampling_rate"], np.asarray(audio["array"]).tobytes())
+
+
+@contextmanager
+def _saved_answers(model: Any, settings: dict[str, Any]) -> Iterator[None]:
+    """Answer from the active checkpoint, asking ``model`` only for what it doesn't hold."""
+    checkpoint = active()
+    if checkpoint is None:
+        yield
+        return
+    ask = model.generate_until
+
+    def generate_until(requests_: list[Any], **_kwargs: Any) -> list[str]:
+        # The counter keeps identical questions apart, so each one is still asked.
+        seen: Counter[str] = Counter()
+        names = []
+        for request in requests_:
+            key = fingerprint("answer", settings, *request.args[:2], *_media_parts(request.args))
+            names.append(f"{key}-{seen[key]}")
+            seen[key] += 1
+        missing = [
+            (name, request)
+            for name, request in zip(names, requests_)
+            if checkpoint.get(name) is None
+        ]
+        logger.info(
+            "Model answers: %d reused, asking %d", len(names) - len(missing), len(missing)
+        )
+        has_media = any(len(request.args) > 2 for request in requests_)
+        # Only the HTTP adapters have a limit, and they send media one at a time.
+        workers = 1 if has_media else getattr(model, "_concurrent", 1)
+        run_all(
+            lambda item: checkpoint.save(item[0], ask([item[1]])[0]),
+            missing,
+            desc="Model answers",
+            workers=workers,
+        )
+        return [checkpoint.get(name) for name in names]
+
+    setattr(model, "generate_until", generate_until)
+    try:
+        yield
+    finally:
+        delattr(model, "generate_until")
 
 
 def _set_api_key_env(adapter: str, api_key: Optional[str]) -> None:
@@ -198,7 +254,15 @@ class SingleFileEvaluationJob:
             else self.batch_size
         )
 
-        with _lm_eval_compatibility_patches():
+        # The key and the request parallelism don't change an answer.
+        settings = {
+            name: value
+            for name, value in self.model_args.items()
+            if name not in ("api_key", "num_concurrent")
+        }
+        settings.update(adapter=self.adapter, is_reasoning=os.getenv("IS_REASONING"))
+
+        with _lm_eval_compatibility_patches(), _saved_answers(self.model, settings):
             results = cast(
                 dict[str, Any],
                 lm_eval.evaluator.simple_evaluate(

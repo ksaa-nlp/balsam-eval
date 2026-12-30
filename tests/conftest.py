@@ -7,6 +7,7 @@ and could make tests call real providers.
 
 import logging
 import os
+from pathlib import Path
 
 import pytest
 
@@ -66,3 +67,46 @@ def _drop_runner_log_handlers():
     for handler in list(root.handlers):
         if getattr(handler, "_balsam_handler", False):
             root.removeHandler(handler)
+
+
+class FakeBlob:
+    """One object of :class:`FakeGCS`."""
+
+    def __init__(self, objects, name):
+        self._objects = objects
+        self.name = name
+
+    def upload_from_string(self, data):
+        self._objects[self.name] = data
+
+    def download_as_bytes(self):
+        return self._objects[self.name]
+
+    def download_to_filename(self, dest_path):
+        Path(dest_path).write_bytes(self._objects[self.name])
+
+    def upload_from_filename(self, local_path, content_type=None):
+        self._objects[self.name] = Path(local_path).read_bytes()
+
+
+class FakeGCS:
+    """The Cloud Storage calls the runner makes, over a dict of object path to bytes."""
+
+    def __init__(self):
+        self.objects = {}
+
+    def bucket(self, _name):
+        return self
+
+    def blob(self, path):
+        return FakeBlob(self.objects, path)
+
+    def list_blobs(self, _bucket, prefix):
+        return [self.blob(path) for path in sorted(self.objects) if path.startswith(prefix)]
+
+
+@pytest.fixture
+def gcs(monkeypatch):
+    client = FakeGCS()
+    monkeypatch.setattr("google.cloud.storage.Client", lambda: client)
+    return client

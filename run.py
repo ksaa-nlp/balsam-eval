@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import shutil
 import sys
 import tempfile
@@ -32,6 +33,7 @@ from typing import Any, Optional, Tuple
 
 from dotenv import load_dotenv
 
+from src.core.checkpoint import Checkpoint, use
 from src.core.common import (
     configure_ssl_certificates,
     copy_audio_to_temp,
@@ -272,6 +274,14 @@ def _evaluate_one_file(
     task_id = str(dataset.task_id or "")
     result_filename = f"{file_stem}.json"
 
+    checkpoint = None
+    if is_remote and config.bucket and config.results_path:
+        # Per evaluation, not per job: resubmitting an evaluation makes a new job, which resumes too.
+        evaluation_path = posixpath.dirname(config.results_path.rstrip("/"))
+        checkpoint = Checkpoint(
+            config.bucket, posixpath.join(evaluation_path, "_checkpoint", file_stem)
+        )
+
     job = _create_evaluation_job(
         task_name=dataset.name,
         category=category,
@@ -285,7 +295,8 @@ def _evaluate_one_file(
         result_filename=result_filename,
         results_dir=RESULTS_DIR,
     )
-    return job(), result_filename
+    with use(checkpoint):
+        return job(), result_filename
 
 
 def _try_finalize(
