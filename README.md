@@ -52,6 +52,29 @@ The runner picks its mode from the env. There is no flag.
   `balsam-eval FILE...` sets), or are discovered from `./.tasks/*.json`.
   Results are written to `./.results/` and no backend calls are made.
 
+### Resuming a failed job
+
+A remote run saves each model answer and each judge reply as soon as it arrives,
+under `_checkpoint/<slug>/` beside the job's results folder. The folder belongs
+to the evaluation, so a retried job and a new job of the same evaluation both
+continue from it: only unanswered questions are asked, and only unjudged answers
+are judged.
+
+A saved reply is named by a hash of what was asked, so it is reused only while
+that stays the same:
+
+| Changed before the retry                                        | Model answers | Judge scores                |
+| --------------------------------------------------------------- | ------------- | --------------------------- |
+| Nothing, or an API key                                          | kept          | kept                        |
+| A judge, its settings, or the rubric                            | kept          | asked again where affected  |
+| Adapter, model, base URL, token limit, reasoning flag or prompt | asked again   | asked again for new answers |
+
+A question that still fails after its retries does not stop the file: the others
+are finished and saved, then the file fails. Five failures in a row stop it
+early. Stopping the build itself (cancel, timeout) loses only the calls in
+flight. If the saved replies cannot be read, the file fails before asking
+anything.
+
 ## Environment variables
 
 | Variable                | Mode    | Notes                                                                   |
