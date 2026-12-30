@@ -156,6 +156,27 @@ metadata at the top level:
 `pool_file` is the exact string the backend put in `POOL_FILES`; the backend
 uses it to map results back to `pool_dataset_files.file_path`.
 
+Each sample has its own `scores`. A sample scored with `llm_as_judge` also has
+`judge_results`, with one entry per judge:
+
+```jsonc
+"scores": { "llm_as_judge": 0.75 },
+"judge_results": [
+  {
+    "model": "judge-model",
+    "provider": "openai",
+    "score": 0.75,      // what counts towards the average
+    "raw_score": 0.75,  // what the judge replied
+    "attempts": 1,      // how often the runner asked before a valid reply
+    "explanation": "Covers the main points but misses the date."
+  }
+]
+```
+
+`raw_score` differs from `score` when an MCQ judge replies with something other
+than 0 or 1, which counts as 0. An empty answer from the evaluated model scores 0
+without calling a judge: its one entry has no model, provider or raw score.
+
 ## Usage
 
 ### Run with Python
@@ -262,11 +283,9 @@ format (`score` from 0 to 1 and `explanation`) after them.
 
 Supported judge providers are `openai`, `anthropic`, `cohere`, `gemini`,
 `groq`, and `local`. Cohere uses `CO_API_KEY` when invoked directly;
-runner-provided judge credentials are isolated on the adapter instance. Judge
-model and provider are retained in internal per-model results, but current
-backend result artifacts contain only the aggregated metric score; backend
-contracts needing per-judge provenance must add explicit non-secret result
-fields before relying on it.
+runner-provided judge credentials are isolated on the adapter instance. Each
+judge's score and explanation are saved per sample; see
+[Output format](#output-format).
 
 API keys can appear in shell history when passed as arguments. Prefer `.env`
 or environment variables on shared systems.
