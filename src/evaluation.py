@@ -24,6 +24,7 @@ from lm_eval.api.registry import get_model
 import src.adapters  # noqa: F401  pylint: disable=unused-import  # registers adapters
 import src.metrics  # noqa: F401  pylint: disable=unused-import  # registers custom metrics
 from src.adapter_config import API_KEY_ENV_BY_ADAPTER, ASR_ADAPTERS
+from src.adapters.chat.local import LocalEvaluationLM
 from src.adapters.utils import get_max_tokens_config
 from src.core.checkpoint import active, fingerprint, run_all
 from src.processors.result_processing import ResultProcessor
@@ -71,7 +72,11 @@ def create_evaluation_model(
     args = dict(model_args)
     args.setdefault("eos_string", "<|endoftext|>")
     model_batch_size = 1 if adapter in _NON_BATCHING_ADAPTERS else batch_size
-    return get_model(adapter).create_from_arg_obj(
+    # lm-eval's own class for this name can't send audio.
+    model_class = (
+        LocalEvaluationLM if adapter == "local-chat-completions" else get_model(adapter)
+    )
+    return model_class.create_from_arg_obj(
         args,
         {"batch_size": model_batch_size, "max_batch_size": None, "device": None},
     )

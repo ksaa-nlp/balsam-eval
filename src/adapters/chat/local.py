@@ -276,3 +276,23 @@ class LocalAudioLM(LocalChatCompletion):
         raise NotImplementedError(
             "Local Chat API does not support loglikelihood_rolling"
         )
+
+
+class LocalEvaluationLM(LocalAudioLM):
+    """The model under test on an OpenAI-compatible endpoint, audio included."""
+
+    def generate_until(
+        self, requests: list, disable_tqdm: bool = False
+    ) -> List[str]:
+        if _has_audio(requests):
+            return super().generate_until(
+                requests,
+                disable_tqdm=disable_tqdm,  # pyright: ignore[reportCallIssue]
+            )
+        # LocalAudioLM rejects empty replies; here they must be scored as wrong answers.
+        result: List[str] = LocalChatCompletion.generate_until(
+            self,
+            requests,
+            disable_tqdm=disable_tqdm,  # pyright: ignore[reportCallIssue]
+        )
+        return result

@@ -1,8 +1,12 @@
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import requests
+from lm_eval.models.api_models import JsonChatStr
 
 from src import evaluation
 
@@ -72,6 +76,36 @@ def test_set_api_key_env_maps_supported_adapters(monkeypatch, adapter, name):
     monkeypatch.delenv(name, raising=False)
     evaluation._set_api_key_env(adapter, "key")
     assert evaluation.os.environ[name] == "key"
+
+
+@pytest.mark.parametrize(
+    ("media", "reply", "content_types"),
+    [
+        (({"audio": [{"array": np.zeros(160), "sampling_rate": 16000}]},), "answer",
+         ["input_audio", "text"]),
+        ((), "", None),
+    ],
+    ids=["audio is sent", "an empty text reply is kept"],
+)
+def test_local_chat_completions_model(monkeypatch, media, reply, content_types):
+    response = Mock(ok=True)
+    response.json.return_value = {"choices": [{"index": 0, "message": {"content": reply}}]}
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests, "post", post)
+    model = evaluation.create_evaluation_model(
+        "local-chat-completions",
+        {"model": "model", "base_url": "https://host/v1/chat/completions"},
+        batch_size=8,
+    )
+    prompt = JsonChatStr(json.dumps([{"role": "user", "content": "question"}]))
+    request = SimpleNamespace(args=(prompt, {"until": [], "max_tokens": 10}, *media))
+
+    assert model.generate_until([request]) == [reply]
+    content = post.call_args.kwargs["json"]["messages"][0]["content"]
+    if content_types is None:
+        assert content == "question"
+    else:
+        assert [part["type"] for part in content] == content_types
 
 
 def test_job_constructor_copies_args_adds_eos_and_reads_api_key(monkeypatch):
