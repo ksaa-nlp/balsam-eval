@@ -1,10 +1,13 @@
 import json
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import evaluate
 import numpy as np
 import pytest
 
-from src.processors.result_processing import ResultProcessor, _NumpyEncoder
+# Importing src.metrics loads ROUGE eagerly. Keep test collection offline.
+with patch.object(evaluate, "load", return_value=Mock()):
+    from src.processors.result_processing import ResultProcessor, _NumpyEncoder
 
 
 def make_processor(tmp_path):
@@ -130,6 +133,29 @@ def test_add_question_scores_uses_custom_metric_aggregation(monkeypatch, tmp_pat
     assert sample["scores"] == {"bleu": 0.70128}
     custom_aggregation.assert_called_once_with([["reference", "prediction"]])
     default_aggregation.assert_not_called()
+
+
+def test_add_question_scores_adds_judge_results_only_to_judged_samples(
+    monkeypatch, tmp_path
+):
+    judge_results = [{"model": "judge", "score": 1.0, "explanation": "correct"}]
+    get_judge_results = Mock(return_value=judge_results)
+    monkeypatch.setattr(
+        "src.processors.result_processing.get_judge_results", get_judge_results
+    )
+    monkeypatch.setattr(
+        "src.processors.result_processing.get_metric_aggregation",
+        lambda _name: lambda _items: 1.0,
+    )
+    judged = {"metrics": ["llm_as_judge"], "llm_as_judge": ("q", "gold", "pred", None, None)}
+    other = {"metrics": ["accuracy"], "accuracy": ["a", "a"]}
+
+    make_processor(tmp_path)._add_question_scores({"samples": {"task": [judged, other]}})
+
+    assert judged["scores"] == {"llm_as_judge": 1.0}
+    assert judged["judge_results"] == judge_results
+    get_judge_results.assert_called_once_with(("q", "gold", "pred", None, None))
+    assert "judge_results" not in other
 
 
 @pytest.mark.parametrize("failure", ["missing", "broken"])
