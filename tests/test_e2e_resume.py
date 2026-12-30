@@ -126,7 +126,7 @@ def build(monkeypatch, tmp_path, provider, s3):
     return start
 
 
-def scores(s3, job_path):
+def judged(s3, job_path):
     (path,) = [
         path
         for path in s3.objects
@@ -134,7 +134,8 @@ def scores(s3, job_path):
     ]
     result = json.loads(s3.objects[path])
     (samples,) = result["samples"].values()
-    return result["average_scores"], [sample["scores"] for sample in samples]
+    kept = [(sample["scores"], sample["judge_results"]) for sample in samples]
+    return result["average_scores"], kept
 
 
 @pytest.mark.e2e
@@ -154,7 +155,7 @@ def test_every_question_is_answered_and_judged_once_across_retries(build, provid
     once = {(model, question): 1 for model in ("tested", *JUDGES) for question in QUESTIONS}
     assert provider.replies == once
 
-    # A new evaluation without failures scores the same.
+    # A new evaluation without failures ends the same, explanations included.
     assert build("8/50") == 0
-    assert scores(s3, "7/43") == scores(s3, "8/50")
+    assert judged(s3, "7/43") == judged(s3, "8/50")
     assert provider.replies == {key: 2 for key in once}
