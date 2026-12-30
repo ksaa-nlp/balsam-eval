@@ -5,6 +5,7 @@ import logging
 import os
 import tempfile
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import boto3
@@ -80,6 +81,39 @@ def download_pool_file(
     logger.info(
         "Downloaded %s -> %s", object_uri(provider, bucket, object_path), dest_path
     )
+
+
+def write_object(
+    client: Any, provider: str, bucket: str, object_path: str, data: bytes
+) -> None:
+    """Write one object with a client from :func:`storage_client`."""
+    if provider == "s3":
+        client.put_object(Bucket=bucket, Key=object_path, Body=data)
+    else:
+        client.bucket(bucket).blob(object_path).upload_from_string(data)
+
+
+def read_objects(
+    client: Any, provider: str, bucket: str, prefix: str
+) -> dict[str, bytes]:
+    """Read every object under ``prefix``, keyed by its full path."""
+    if provider == "s3":
+        pages = client.get_paginator("list_objects_v2").paginate(
+            Bucket=bucket, Prefix=prefix
+        )
+        paths = [item["Key"] for page in pages for item in page.get("Contents", [])]
+    else:
+        paths = [blob.name for blob in client.list_blobs(bucket, prefix=prefix)]
+
+    def read(path: str) -> bytes:
+        if provider == "s3":
+            data: bytes = client.get_object(Bucket=bucket, Key=path)["Body"].read()
+        else:
+            data = client.bucket(bucket).blob(path).download_as_bytes()
+        return data
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(zip(paths, pool.map(read, paths)))
 
 
 def leave_report(payload: dict[str, Any]) -> None:
