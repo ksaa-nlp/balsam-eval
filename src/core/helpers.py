@@ -3,6 +3,7 @@
 import logging
 import os
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 
 from google.cloud import storage  # type: ignore[attr-defined]
 
@@ -50,6 +51,21 @@ def download_pool_file_from_gcs(
         os.makedirs(parent, exist_ok=True)
     blob.download_to_filename(dest_path)
     logger.info("Downloaded gs://%s/%s -> %s", bucket, object_path, dest_path)
+
+
+def write_object(
+    client: storage.Client, bucket: str, object_path: str, data: bytes
+) -> None:
+    """Write one object."""
+    client.bucket(bucket).blob(object_path).upload_from_string(data)
+
+
+def read_objects(client: storage.Client, bucket: str, prefix: str) -> dict[str, bytes]:
+    """Read every object under ``prefix``, keyed by its full path."""
+    blobs = list(client.list_blobs(bucket, prefix=prefix))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        contents = pool.map(lambda blob: blob.download_as_bytes(), blobs)
+        return dict(zip((blob.name for blob in blobs), contents))
 
 
 def upload_result_file_to_gcs(
