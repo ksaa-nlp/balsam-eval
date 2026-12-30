@@ -75,7 +75,9 @@ def test_create_model_adapter_rejects_unknown_provider():
 def test_call_model_adapter_parses_common_response_shapes(response, expected):
     adapter = MagicMock()
     adapter.generate.return_value = response
-    assert base.call_model_adapter_with_retry(adapter, "prompt", max_retries=1) == expected
+    assert base.call_model_adapter_with_retry(adapter, "prompt", max_retries=1) == {
+        **expected, "attempts": 1
+    }
 
 
 def test_call_model_adapter_uses_lm_eval_generate_until():
@@ -90,7 +92,7 @@ def test_call_model_adapter_uses_lm_eval_generate_until():
 
     result = base.call_model_adapter_with_retry(adapter, "prompt", max_retries=1)
 
-    assert result == {"score": 1, "explanation": "ok"}
+    assert result == {"score": 1, "explanation": "ok", "attempts": 1}
     apply_chat_template.assert_called_once_with(
         [{"role": "user", "content": "prompt"}],
         add_generation_prompt=True,
@@ -211,7 +213,7 @@ def test_judge_constructor_creates_one_adapter_per_config(monkeypatch):
 def test_single_model_prompt_precedence_and_normalized_result(monkeypatch):
     config = base.ModelConfig("judge", custom_prompt="config prompt")
     judge = build_judge(configs=[config], custom_prompt="instance prompt", threshold=0.6)
-    call = MagicMock(return_value={"score": 0.8, "explanation": "close"})
+    call = MagicMock(return_value={"score": 0.8, "explanation": "close", "attempts": 2})
     monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
 
     result = judge._evaluate_single_model(
@@ -226,14 +228,14 @@ def test_single_model_prompt_precedence_and_normalized_result(monkeypatch):
     assert "[GROUND TRUTH]\nreference" in prompt
     assert result == {
         "model": "judge", "provider": "openai", "score": 0.8,
-        "raw_score": 0.8, "passed": True, "explanation": "close",
+        "raw_score": 0.8, "passed": True, "explanation": "close", "attempts": 2,
     }
 
 
 @pytest.mark.parametrize("reference", ["", "  "])
 def test_prompt_without_reference_uses_reference_free_rubric(monkeypatch, reference):
     judge = build_judge()
-    call = MagicMock(return_value={"score": 0.5, "explanation": "ok"})
+    call = MagicMock(return_value={"score": 0.5, "explanation": "ok", "attempts": 1})
     monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
 
     judge._evaluate_single_model(
@@ -249,7 +251,7 @@ def test_prompt_without_reference_uses_reference_free_rubric(monkeypatch, refere
 def test_prompt_without_reference_keeps_configured_custom_prompt(monkeypatch):
     config = base.ModelConfig("judge", custom_prompt="config prompt")
     judge = build_judge(configs=[config])
-    call = MagicMock(return_value={"score": 0.5, "explanation": "ok"})
+    call = MagicMock(return_value={"score": 0.5, "explanation": "ok", "attempts": 1})
     monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
 
     judge._evaluate_single_model("question", "", "given", None, config, judge.model_adapters[0])
@@ -273,7 +275,7 @@ def test_mcq_judge_has_no_reference_free_rubric():
     ],
 )
 def test_answer_format_is_added_once_and_only_to_custom_prompts(monkeypatch, cls, score_rule):
-    call = MagicMock(return_value={"score": 1, "explanation": "ok"})
+    call = MagicMock(return_value={"score": 1, "explanation": "ok", "attempts": 1})
     monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
     judge = build_judge(cls=cls)
 
