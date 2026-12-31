@@ -160,6 +160,40 @@ def test_empty_reply_on_a_custom_url_is_still_an_answer(serve, waits, monkeypatc
     assert (len(fake.seen), waits) == (1, [])
 
 
+@pytest.mark.parametrize(
+    "header, text, expected_waits",
+    [
+        ("7", "slow down", [7, 7, 7, 7]),
+        ("86400", "daily limit", None),
+        (None, "slow down", [30, 60]),
+        (None, "insufficient_quota", None),
+    ],
+)
+def test_rate_limit_waits_only_when_waiting_can_help(
+    serve, waits, monkeypatch, header, text, expected_waits
+):
+    refusals = len(expected_waits or [])
+    replies = [refuse(text, 429)] * refusals + [ok()]
+    headers = {"Retry-After": header} if header else {}
+    fake = serve(lambda _request: replies.pop(0) if refusals else refuse(text, 429), headers)
+    model = model_under_test(KINDS[0], fake.url, monkeypatch)
+
+    if expected_waits:
+        assert ask(model) == "B"
+        assert waits == expected_waits
+    else:
+        with pytest.raises(ProviderError, match=text):
+            ask(model)
+        assert (len(fake.seen), waits) == (1, [])
+
+
+def test_rate_limit_stops_waiting_after_fifteen_minutes(serve, waits, monkeypatch):
+    fake = serve(lambda _request: refuse("slow down", 429), {"Retry-After": "60"})
+    with pytest.raises(ProviderError, match="slow down"):
+        ask(model_under_test(KINDS[0], fake.url, monkeypatch))
+    assert waits == [60] * 15
+
+
 def test_provider_that_never_answers_is_not_asked_again(monkeypatch):
     calls, now = [], [0]
 

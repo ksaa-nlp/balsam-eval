@@ -28,6 +28,7 @@ class ProviderError(RuntimeError):
 class _Failure(NamedTuple):
     status: Optional[int]
     text: str
+    retry_after: Optional[float] = None
 
 
 def _read(response: requests.Response) -> dict[str, Any] | _Failure:
@@ -45,7 +46,11 @@ def _read(response: requests.Response) -> dict[str, Any] | _Failure:
             return reply
         code = error.get("code") if isinstance(error, dict) else None
         status = code if isinstance(code, int) else None
-    return _Failure(status, response.text)
+    try:
+        retry_after = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        retry_after = None
+    return _Failure(status, response.text, retry_after)
 
 
 def _pause(failure: _Failure, attempt: int, elapsed: float) -> Optional[float]:
@@ -53,14 +58,19 @@ def _pause(failure: _Failure, attempt: int, elapsed: float) -> Optional[float]:
     status = failure.status
     if status is not None and 400 <= status < 500 and status not in (408, 409, 429):
         return None
-    if attempt >= ATTEMPTS:
+    if "insufficient_quota" in failure.text:
         return None
-    pause = attempt * 5
+    if status in (429, 503) and failure.retry_after is not None:
+        pause = max(failure.retry_after, attempt)
+    elif attempt < ATTEMPTS:
+        pause = attempt * (30 if status == 429 else 5)
+    else:
+        return None
     return pause if elapsed + pause <= GIVE_UP_AFTER else None
 
 
 class ProviderChatCompletion(LocalChatCompletion):
-    """Chat completions that report the provider's own errors, wherever it puts them."""
+    """Chat completions that wait when told to, and report the provider's errors."""
 
     def __init__(self, **kwargs: Any):
         # lm-eval's own retries would repeat every wait made here.
