@@ -66,7 +66,7 @@ that stays the same:
 | Changed before the retry                                        | Model answers | Judge scores                |
 | --------------------------------------------------------------- | ------------- | --------------------------- |
 | Nothing, or an API key                                          | kept          | kept                        |
-| A judge, its settings, or the rubric                            | kept          | asked again where affected  |
+| A judge, its settings, its search sites, or the rubric          | kept          | asked again where affected  |
 | Adapter, model, base URL, token limit, reasoning flag or prompt | asked again   | asked again for new answers |
 
 A question that still fails after its retries does not stop the file: the others
@@ -291,8 +291,8 @@ balsam-eval --model gpt-4o-mini --adapter openai-chat-completions \
 
 Judge-based scoring requires one or more explicitly supplied judge models and
 providers. `JUDGE_CONFIGS_B64` must encode a non-empty JSON array; each entry
-supports `model`, `provider`, `apiKeyEnv`, `baseUrl`, `customPrompt`, and
-`maxOutputTokens`. Multiple judges are scored independently and combined using
+supports `model`, `provider`, `apiKeyEnv`, `baseUrl`, `customPrompt`,
+`maxOutputTokens`, and `webSearchSites` (see [Web search](#web-search)). Multiple judges are scored independently and combined using
 the arithmetic mean. Legacy comma-separated model/provider/key variables remain
 supported when each list has either one value or one value per judge. Objective
 metrics do not require judge configuration.
@@ -309,6 +309,31 @@ Supported judge providers are `openai`, `anthropic`, `cohere`, `gemini`,
 runner-provided judge credentials are isolated on the adapter instance. Each
 judge's score and explanation are saved per sample; see
 [Output format](#output-format).
+
+#### Web search
+
+A judge can search the web before it scores, through its own provider. It is off
+unless the judge's `webSearchSites` is set in `JUDGE_CONFIGS_B64`:
+
+| `webSearchSites`   | Meaning                                     |
+|--------------------|---------------------------------------------|
+| missing or `null`  | No web search                               |
+| `[]`               | Search the open web                         |
+| `["moh.gov.sa"]`   | Search only these sites and their subdomains |
+
+| Judge                               | Open web | Only listed sites |
+|-------------------------------------|----------|-------------------|
+| OpenAI (`api.openai.com`)           | yes      | yes               |
+| Anthropic (`api.anthropic.com`)     | yes      | yes               |
+| Gemini (API key or Vertex AI)       | yes      | refused           |
+| DeepSeek (`api.deepseek.com`)       | yes      | refused           |
+| Any other provider or endpoint      | refused  | refused           |
+
+A reply that shows no completed search is asked again, and the item fails after
+three attempts, so an answer is never scored as if it had been checked. Only
+OpenAI can be made to search; the others decide for themselves, so use web search
+for categories that need facts checked. The pages found are saved with the judge's
+result as `sources` (`url` and `title`), which is empty when the search found none.
 
 API keys can appear in shell history when passed as arguments. Prefer `.env`
 or environment variables on shared systems.
