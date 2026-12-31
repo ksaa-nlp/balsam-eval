@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import os
+from functools import cached_property
 from typing import Any, Dict, List, Optional, Protocol, Tuple, cast
 
 import numpy as np
@@ -198,6 +199,11 @@ class LocalAudioLM(LocalChatCompletion):
             runtime.model,
             runtime.base_url,
         )
+
+    @cached_property
+    def api_key(self) -> str:
+        """Read OPENAI_API_KEY lazily so callers can override it per instance."""
+        return os.environ.get("OPENAI_API_KEY", "")
 
     # ------------------------------------------------------------------ #
     # Generation
