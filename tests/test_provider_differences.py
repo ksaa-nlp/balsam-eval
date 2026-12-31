@@ -14,6 +14,11 @@ from src.adapters.chat import _provider_requests
 from src.adapters.chat._provider_requests import ProviderError
 from src.adapters.chat.openai import OpenAIAudioLM
 from src.evaluation import create_evaluation_model
+from src.llm_judger.base_llm_judge import (
+    ModelConfig,
+    call_model_adapter_with_retry,
+    create_model_adapter,
+)
 
 
 def ok(content="B", **choice):
@@ -23,6 +28,50 @@ def ok(content="B", **choice):
 
 def refuse(text, status=400):
     return status, {"error": {"message": text}}
+
+
+def mistral(request):
+    if "seed" in request:
+        detail = {"type": "extra_forbidden", "loc": ["body", "seed"], "msg": "Extra inputs"}
+        return 422, {"object": "error", "message": {"detail": [detail]}}
+    return ok()
+
+
+def azure_reasoning(request):
+    if "max_tokens" in request:
+        return refuse(
+            "Unsupported parameter: 'max_tokens' is not supported with this model. "
+            "Use 'max_completion_tokens' instead."
+        )
+    if request.get("temperature", 1) != 1:
+        return refuse("Unsupported value: 'temperature' does not support 0 with this model.")
+    return ok()
+
+
+def claude_openai_style(request):
+    return refuse("`temperature` is deprecated for this model.") if "temperature" in request else ok()
+
+
+def litellm(request):
+    if "seed" in request:
+        return refuse("anthropic does not support parameters: ['seed'], for model=claude")
+    return ok()
+
+
+def gpt_6(request):
+    if request.get("stop"):
+        return refuse("Unsupported parameter: 'stop' is not supported with this model.")
+    return ok()
+
+
+def xai_reasoning(request):
+    return refuse("Argument not supported on this model: stop") if "stop" in request else ok()
+
+
+def fireworks_r1(request):
+    if "max_tokens" in request and "max_completion_tokens" in request:
+        return refuse("max_completion_tokens: Cannot be specified together with max_tokens.")
+    return ok()
 
 
 @pytest.fixture
@@ -88,6 +137,40 @@ def model_under_test(kind, url, monkeypatch):
 KINDS = [("local-chat-completions", 8), ("local-chat-completions", 1), ("openai", 8), ("openai", 1)]
 
 
+@pytest.mark.parametrize("kind", KINDS, ids=str)
+@pytest.mark.parametrize(
+    "provider",
+    [mistral, azure_reasoning, claude_openai_style, litellm, gpt_6, xai_reasoning, fireworks_r1],
+)
+def test_refused_setting_is_dropped_once_and_the_rest_is_kept(
+    serve, waits, monkeypatch, provider, kind
+):
+    fake = serve(provider)
+    model = model_under_test(kind, fake.url, monkeypatch)
+    limits = {"max_completion_tokens": 4096} if provider is fireworks_r1 else {}
+
+    assert ask(model, **limits) == "B"
+    learning = len(fake.seen)
+    assert ask(model, **limits) == "B"
+
+    assert len(fake.seen) == learning + 1
+    assert waits == []
+    first, last = fake.seen[0], fake.seen[-1]
+    assert last["messages"] == first["messages"]
+    assert 4096 in (last.get("max_tokens"), last.get("max_completion_tokens"))
+    dropped = {
+        mistral: {"seed"},
+        litellm: {"seed"},
+        azure_reasoning: {"max_tokens", "temperature"},
+        claude_openai_style: {"temperature"},
+        gpt_6: {"stop"},
+        xai_reasoning: {"stop"},
+        fireworks_r1: {"max_tokens"},
+    }[provider]
+    assert first.keys() - last.keys() <= dropped
+    assert first.keys() - dropped <= last.keys()
+
+
 @pytest.mark.parametrize("concurrency, stop", [(8, []), (1, ["<|endoftext|>"])])
 def test_first_request_is_the_one_lm_eval_builds(serve, monkeypatch, concurrency, stop):
     fake = serve(lambda _request: ok())
@@ -103,6 +186,27 @@ def test_first_request_is_the_one_lm_eval_builds(serve, monkeypatch, concurrency
             "seed": 1234,
         }
     ]
+
+
+def test_refusal_that_quotes_the_question_does_not_change_later_requests(serve, monkeypatch):
+    fake = serve(
+        lambda request: refuse("blocked: what temperature is it?")
+        if "temperature is" in request["messages"][0]["content"]
+        else ok()
+    )
+    model = model_under_test(KINDS[0], fake.url, monkeypatch)
+
+    with pytest.raises(ProviderError, match="blocked"):
+        ask(model, "what temperature is it?")
+    assert ask(model) == "B"
+    assert fake.seen[-1]["temperature"] == 0
+
+
+def test_token_limit_that_is_too_high_is_reported_and_not_removed(serve, monkeypatch):
+    fake = serve(lambda _request: refuse("max_tokens is too large: 4096. At most 2048 is supported."))
+    with pytest.raises(ProviderError, match="At most 2048"):
+        ask(model_under_test(KINDS[0], fake.url, monkeypatch))
+    assert len(fake.seen) == 1
 
 
 @pytest.mark.parametrize("kind", KINDS, ids=str)
@@ -211,9 +315,20 @@ def test_provider_that_never_answers_is_not_asked_again(monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("provider", ["local", "openai"])
+def test_judge_works_on_a_provider_that_refuses_a_setting(serve, waits, provider):
+    verdict = json.dumps({"score": 1, "explanation": "ok"})
+    fake = serve(lambda request: refuse("seed: not permitted", 422) if "seed" in request else ok(verdict))
+    judge = create_model_adapter(
+        ModelConfig(name="judge", provider=provider, api_key="sk-fake", endpoint_url=fake.url)
+    )
+    assert call_model_adapter_with_retry(judge, "prompt", provider=provider)["score"] == 1
+    assert waits == []
+
+
 def test_media_question_goes_through_the_same_requests(serve, waits, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
-    replies = [(502, {}), ok()]
+    replies = [refuse("seed: not permitted", 422), (502, {}), ok()]
     model = OpenAIAudioLM(base_url=serve(lambda _request: replies.pop(0)).url, model="tested")
     prompt = JsonChatStr(json.dumps([{"role": "user", "content": "<image>"}]))
     args = (prompt, {"max_tokens": 10}, {"visual": [Image.new("RGB", (2, 2))]})

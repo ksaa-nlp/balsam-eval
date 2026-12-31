@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import logging
+import re
 import time
 from typing import Any, NamedTuple, Optional, cast
 
@@ -53,6 +54,29 @@ def _read(response: requests.Response) -> dict[str, Any] | _Failure:
     return _Failure(status, response.text, retry_after)
 
 
+def _refused_setting(payload: dict[str, Any], failure: _Failure) -> Optional[str]:
+    """The setting a refusal names first, if the request can go without it."""
+    if failure.status not in (400, 422):
+        return None
+    needed = {"messages", "model", "max_completion_tokens"}
+    # Without its newer name in the answer, the limit itself is what was refused.
+    if "max_completion_tokens" not in failure.text:
+        needed.add("max_tokens")
+    places = {
+        match.start(): name
+        for name in payload.keys() - needed
+        if (match := re.search(rf"\b{re.escape(name)}\b", failure.text))
+    }
+    return places[min(places)] if places else None
+
+
+def _without(payload: dict[str, Any], name: str) -> dict[str, Any]:
+    rest = {key: value for key, value in payload.items() if key != name}
+    if name == "max_tokens" and name in payload:
+        rest["max_completion_tokens"] = payload[name]
+    return rest
+
+
 def _pause(failure: _Failure, attempt: int, elapsed: float) -> Optional[float]:
     """Seconds to wait before asking again, or None when asking again can't help."""
     status = failure.status
@@ -70,7 +94,9 @@ def _pause(failure: _Failure, attempt: int, elapsed: float) -> Optional[float]:
 
 
 class ProviderChatCompletion(LocalChatCompletion):
-    """Chat completions that wait when told to, and report the provider's errors."""
+    """Chat completions that go without a refused setting, wait when told to, and report errors."""
+
+    _refused: frozenset[str] = frozenset()
 
     def __init__(self, **kwargs: Any):
         # lm-eval's own retries would repeat every wait made here.
@@ -78,6 +104,9 @@ class ProviderChatCompletion(LocalChatCompletion):
 
     def _ask(self, payload: dict[str, Any], **options: Any) -> dict[str, Any]:
         lm = cast(Any, self)
+        for setting in self._refused:
+            payload = _without(payload, setting)
+        refused: set[str] = set()
         attempt = 0
         started = time.monotonic()
         while True:
@@ -94,7 +123,16 @@ class ProviderChatCompletion(LocalChatCompletion):
             except requests.RequestException as exc:
                 result = _Failure(None, str(exc))
             if not isinstance(result, _Failure):
+                # Kept only once it worked: a refusal can quote a question that has the same word.
+                self._refused |= refused
                 return result
+
+            name = _refused_setting(payload, result)
+            if name:
+                logger.warning("Asking again without '%s': %s", name, result.text[:500])
+                refused.add(name)
+                payload = _without(payload, name)
+                continue
 
             attempt += 1
             pause = _pause(result, attempt, time.monotonic() - started)
