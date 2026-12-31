@@ -6,8 +6,10 @@ from unittest.mock import MagicMock
 import pytest
 from google.genai import types
 
+from src.core.checkpoint import use
 from src.llm_judger import base_llm_judge as base
 from src.llm_judger import web_search
+from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
 
 VERDICT = '{"score": 0.5, "explanation": "سبب"}'
 PAGE = {"url": "https://moh.gov.sa/a", "title": "وزارة الصحة"}
@@ -245,3 +247,36 @@ def test_judge_that_cannot_obey_the_setting_is_refused(provider, url, sites, mes
 def test_search_needs_an_api_key():
     with pytest.raises(ValueError, match="needs an API key"):
         base.create_model_adapter(config(api_key=None))
+
+
+# --- the judge and the metric ------------------------------------------------------
+
+
+def evaluate(monkeypatch, saved, sites):
+    """One build judging one answer; returns the prompt it sent, or None when nothing was sent."""
+    prompts = []
+
+    def call(_adapter, prompt, **_kwargs):
+        prompts.append(prompt)
+        return {"score": 1.0, "explanation": "why", "attempts": 1}
+
+    monkeypatch.setattr(base, "create_model_adapter", lambda _config: None)
+    monkeypatch.setattr(base, "call_model_adapter_with_retry", call)
+    judge_config = base.ModelConfig("judge", web_search_sites=sites)
+    with use(SimpleNamespace(get=saved.get, save=saved.__setitem__)):
+        GenerativeLLMJudge([judge_config]).evaluate_answer("q", "ref", "given")
+    return prompts[0] if prompts else None
+
+
+def test_changed_sites_are_judged_again_and_no_search_changes_nothing(monkeypatch):
+    saved = {}
+    plain = evaluate(monkeypatch, saved, None)
+    assert "Web Search" not in plain and evaluate(monkeypatch, saved, None) is None
+
+    open_web = evaluate(monkeypatch, saved, [])
+    assert "search the web" in open_web and "only these sites" not in open_web
+    assert "only these sites: moh.gov.sa, ksaa.gov.sa." in evaluate(
+        monkeypatch, saved, ["moh.gov.sa", "ksaa.gov.sa"]
+    )
+    assert evaluate(monkeypatch, saved, []) is None
+    assert evaluate(monkeypatch, saved, None) is None

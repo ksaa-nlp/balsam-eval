@@ -25,7 +25,7 @@ import src.adapters  # noqa: F401  pylint: disable=unused-import
 from src.adapters.chat._provider_utils import EmptyGenerationError
 from src.adapters.chat._retry import is_retryable_error
 from src.core.checkpoint import active, fingerprint
-from src.llm_judger.web_search import SearchingJudge, SearchReply
+from src.llm_judger.web_search import SearchingJudge, SearchReply, search_instructions
 
 # Setup logging
 logger = logging.getLogger(__name__)
@@ -327,6 +327,8 @@ Your output must be *only* a JSON object containing two keys:
             prompt = self.get_evaluation_prompt()
         else:
             prompt = self.get_reference_free_prompt()
+        if config.web_search_sites is not None:
+            prompt += search_instructions(config.web_search_sites)
         prompt += f'\n\n[PROMPT]\n{question}\n[/PROMPT]\n'
         if context:
             prompt += f'\n[CONTEXT]\n{context}\n[/CONTEXT]\n'
