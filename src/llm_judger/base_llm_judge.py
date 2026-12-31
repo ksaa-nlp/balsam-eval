@@ -25,6 +25,7 @@ import src.adapters  # noqa: F401  pylint: disable=unused-import
 from src.adapters.chat._provider_utils import EmptyGenerationError
 from src.adapters.chat._retry import is_retryable_error
 from src.core.checkpoint import active, fingerprint
+from src.llm_judger.web_search import SearchingJudge, SearchReply
 
 # Setup logging
 logger = logging.getLogger(__name__)
@@ -61,6 +62,8 @@ class ModelConfig:
     endpoint_url: Optional[str] = None
     custom_prompt: Optional[str] = None
     max_output_tokens: Optional[int] = None
+    # None: no web search. Empty: the open web. Otherwise only these sites.
+    web_search_sites: Optional[List[str]] = None
     other: Optional[Dict[str, Any]] = None
 
 
@@ -80,6 +83,8 @@ def create_model_adapter(config: ModelConfig) -> Any:
     model_key = PROVIDER_REGISTRY.get(config.provider)
     if model_key is None:
         raise ValueError(f"Unsupported provider: {config.provider}")
+    if config.web_search_sites is not None:
+        return SearchingJudge(config, config.max_output_tokens or JUDGE_MAX_GEN_TOKENS)
 
     model_parameter = "model_name" if config.provider == "gemini" else "model"
     params: Dict[str, Any] = {model_parameter: config.name}
@@ -195,11 +200,14 @@ def call_model_adapter_with_retry(
                     and math.isfinite(score)
                     and 0 <= score <= max_score
                 ):
-                    return {
+                    result: Dict[str, Any] = {
                         "score": score,
                         "explanation": explanation,
                         "attempts": attempt + 1,
                     }
+                    if isinstance(model_response, SearchReply):
+                        result["sources"] = model_response.sources
+                    return result
 
                 logger.warning("Missing keys in parsed output (attempt %d): %s", attempt+1, parsed)
             except (json.JSONDecodeError, ValueError, KeyError) as e:  # pylint: disable=broad-exception-caught
@@ -351,7 +359,7 @@ Your output must be *only* a JSON object containing two keys:
             norm_score = self.normalize_score(raw_score)
             passed = norm_score >= self.threshold
 
-            return {
+            evaluation = {
                 "model": config.name,
                 "provider": config.provider,
                 "score": norm_score,
@@ -360,6 +368,9 @@ Your output must be *only* a JSON object containing two keys:
                 "explanation": explanation,
                 "attempts": result["attempts"],
             }
+            if "sources" in result:
+                evaluation["sources"] = result["sources"]
+            return evaluation
 
         except Exception:
             logger.error("Error evaluating with %s", config.name, exc_info=True)

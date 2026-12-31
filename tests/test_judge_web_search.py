@@ -1,0 +1,135 @@
+"""Judges that search through their own provider, and are refused when they can't."""
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.llm_judger import base_llm_judge as base
+from src.llm_judger import web_search
+
+VERDICT = '{"score": 0.5, "explanation": "سبب"}'
+PAGE = {"url": "https://moh.gov.sa/a", "title": "وزارة الصحة"}
+
+
+def config(provider="openai", sites=(), endpoint_url=None, **kwargs):
+    kwargs.setdefault("api_key", "key")
+    return base.ModelConfig(
+        "judge", provider, endpoint_url=endpoint_url, web_search_sites=list(sites), **kwargs
+    )
+
+
+@pytest.fixture
+def post(monkeypatch):
+    """Provider replies, one per call; ``post.calls`` holds what was sent."""
+    monkeypatch.setattr(base.time, "sleep", MagicMock())
+    fake = MagicMock()
+    monkeypatch.setattr(web_search.requests, "post", fake)
+
+    def replies(*bodies):
+        fake.side_effect = [MagicMock(json=MagicMock(return_value=body)) for body in bodies]
+
+    fake.replies = replies
+    return fake
+
+
+def sent(post, index=0):
+    return post.call_args_list[index].kwargs["json"]
+
+
+def openai_reply(*calls, text=VERDICT):
+    message = {"type": "message", "content": [{"type": "output_text", "text": text}]}
+    return {"output": [*calls, message]}
+
+
+def openai_search(*pages, status="completed", kind="search"):
+    return {
+        "type": "web_search_call",
+        "status": status,
+        "action": {"type": kind, "sources": [{"type": "url", **page} for page in pages]},
+    }
+
+
+def judge(judge_config):
+    adapter = base.create_model_adapter(judge_config)
+    return base.call_model_adapter_with_retry(adapter, "prompt", provider=judge_config.provider)
+
+
+# --- what each provider is asked, and what its reply becomes --------------------
+
+
+def test_openai_must_search_and_only_the_listed_sites(post):
+    post.replies(openai_reply(openai_search(PAGE, PAGE), text=f"وجدت:\n```json\n{VERDICT}\n```"))
+
+    result = judge(config(sites=["moh.gov.sa"], max_output_tokens=99))
+
+    assert result == {"score": 0.5, "explanation": "سبب", "attempts": 1, "sources": [PAGE]}
+    assert post.call_args.args == ("https://api.openai.com/v1/responses",)
+    assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer key"}
+    body = sent(post)
+    assert body["tools"] == [
+        {"type": "web_search", "filters": {"allowed_domains": ["moh.gov.sa"]}}
+    ]
+    assert (body["tool_choice"], body["store"]) == ("required", False)
+    assert body["max_output_tokens"] == 99
+
+
+# --- a score needs a search ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("judge_config", "reply"),
+    [
+        (config(), openai_reply()),
+        (config(), openai_reply(openai_search(status="failed"))),
+        (config(), openai_reply(openai_search(kind="open_page"))),
+    ],
+)
+def test_reply_without_a_search_is_asked_again_then_fails(post, judge_config, reply):
+    post.replies(reply, reply, reply)
+    with pytest.raises(RuntimeError, match="unable to get a valid response") as raised:
+        judge(judge_config)
+    assert post.call_count == 3
+    assert isinstance(raised.value.__cause__, web_search.EmptyGenerationError)
+
+
+def test_search_that_found_nothing_still_counts(post):
+    post.replies(openai_reply(openai_search()))
+    assert judge(config())["sources"] == []
+
+
+def test_reply_without_json_is_asked_again(post):
+    post.replies(
+        openai_reply(openai_search(PAGE), text="no verdict"), openai_reply(openai_search(PAGE))
+    )
+    assert judge(config())["attempts"] == 2
+
+
+def test_rejected_key_is_not_retried(post):
+    error = web_search.requests.HTTPError("401", response=MagicMock(status_code=401))
+    post.side_effect = None
+    post.return_value.raise_for_status.side_effect = error
+    with pytest.raises(web_search.requests.HTTPError):
+        judge(config())
+    assert post.call_count == 1
+
+
+# --- which judges are refused ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "sites", "message"),
+    [
+        ("groq", None, [], "has no web search"),
+        ("local", None, [], "has no web search"),
+        ("openai", "https://openrouter.ai/api/v1/chat/completions", [], "has no web search"),
+        ("openai", "https://api.openai.com.evil.test/v1", [], "has no web search"),
+    ],
+)
+def test_judge_that_cannot_obey_the_setting_is_refused(provider, url, sites, message):
+    with pytest.raises(ValueError, match=message):
+        base.create_model_adapter(config(provider, sites, url))
+
+
+def test_search_needs_an_api_key():
+    with pytest.raises(ValueError, match="needs an API key"):
+        base.create_model_adapter(config(api_key=None))
