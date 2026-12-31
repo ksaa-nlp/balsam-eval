@@ -28,6 +28,7 @@ from lm_eval.models.api_models import JsonChatStr  # type: ignore[import-untyped
 from lm_eval.models.openai_completions import (  # type: ignore[import-untyped]
     LocalChatCompletion,
 )
+from src.adapters.chat._provider_requests import ProviderChatCompletion
 from src.adapters.chat._provider_utils import validate_generation_results
 
 logger = logging.getLogger(__name__)
@@ -169,11 +170,11 @@ def _has_multimodal(requests: list) -> bool:
 
 
 @register_model("local-adapter")
-class LocalAudioLM(LocalChatCompletion):
+class LocalAudioLM(ProviderChatCompletion):
     """Local OpenAI-compatible chat-completions adapter with audio support.
 
     Inherits all text-only functionality from lm-eval's LocalChatCompletion
-    (payload creation, response parsing, tenacity retry, async batching).
+    (payload creation, response parsing, async batching).
     Overrides generate_until() only when audio is present.
     """
 
