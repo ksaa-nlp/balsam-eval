@@ -1,5 +1,7 @@
 """Judges that search through their own provider, and are refused when they can't."""
 
+import base64
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -10,6 +12,7 @@ from src.core.checkpoint import use
 from src.llm_judger import base_llm_judge as base
 from src.llm_judger import web_search
 from src.llm_judger.generative_llm_judge import GenerativeLLMJudge
+from src.metrics import llm_judge_metric
 
 VERDICT = '{"score": 0.5, "explanation": "سبب"}'
 PAGE = {"url": "https://moh.gov.sa/a", "title": "وزارة الصحة"}
@@ -280,3 +283,38 @@ def test_changed_sites_are_judged_again_and_no_search_changes_nothing(monkeypatc
     )
     assert evaluate(monkeypatch, saved, []) is None
     assert evaluate(monkeypatch, saved, None) is None
+
+
+def set_judges(monkeypatch, *judges):
+    payload = base64.b64encode(json.dumps(judges).encode()).decode()
+    monkeypatch.setenv("JUDGE_CONFIGS_B64", payload)
+    monkeypatch.setenv("KEY", "key")
+    monkeypatch.setattr(llm_judge_metric, "_GENERATIVE_JUDGE", None)
+    monkeypatch.setattr(llm_judge_metric, "_MCQ_JUDGE", None)
+    monkeypatch.setattr(llm_judge_metric, "_JUDGE_SCORE_CACHE", {})
+
+
+JUDGE = {"model": "judge", "provider": "openai", "apiKeyEnv": "KEY"}
+
+
+@pytest.mark.parametrize("sites", ["moh.gov.sa", [1], [" "], {}])
+def test_invalid_sites_are_refused(monkeypatch, sites):
+    set_judges(monkeypatch, {**JUDGE, "webSearchSites": sites})
+    with pytest.raises(ValueError, match="index 0 has invalid webSearchSites"):
+        llm_judge_metric._get_judge_configs()
+
+
+def test_missing_or_null_sites_mean_no_search(monkeypatch):
+    set_judges(monkeypatch, JUDGE, {**JUDGE, "webSearchSites": None}, {**JUDGE, "webSearchSites": []})
+    sites = [judge_config.web_search_sites for judge_config in llm_judge_metric._get_judge_configs()]
+    assert sites == [None, None, []]
+
+
+def test_sources_reach_the_result_file_in_storable_form(monkeypatch, post):
+    set_judges(monkeypatch, {**JUDGE, "webSearchSites": []})
+    post.replies(openai_reply(openai_search({"url": "https://a.test", "title": "a\x00b"})))
+    item = ("q", "ref", "given", None, None)
+
+    assert llm_judge_metric.compute_llm_judge_aggregation([item]) == 0.5
+    (result,) = llm_judge_metric.get_judge_results(item)
+    assert result["sources"] == [{"url": "https://a.test", "title": "ab"}]

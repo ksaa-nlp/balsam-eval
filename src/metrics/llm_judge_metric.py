@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 # (question, gold, pred, mcq_options | None, custom_prompt | None)
 JudgeItem = Tuple[str, Any, Any, Optional[list], Optional[str]]
 JudgeCacheKey = Tuple[str, str, str, Tuple[str, ...], Optional[str]]
-# One entry per judge: model, provider, score, raw_score, attempts, explanation.
+# One entry per judge: model, provider, score, raw_score, attempts, explanation, and
+# sources when the judge searched the web.
 JudgeResults = List[Dict[str, Any]]
 _JUDGE_SCORE_CACHE: dict[JudgeCacheKey, Tuple[float, JudgeResults]] = {}
 
@@ -95,6 +96,13 @@ def _get_judge_configs() -> list[ModelConfig]:
                     f"Judge config at index {index} has invalid maxOutputTokens"
                 )
 
+            web_search_sites = raw_config.get("webSearchSites")
+            if web_search_sites is not None and (
+                not isinstance(web_search_sites, list)
+                or not all(isinstance(site, str) and site.strip() for site in web_search_sites)
+            ):
+                raise ValueError(f"Judge config at index {index} has invalid webSearchSites")
+
             configs.append(
                 ModelConfig(
                     name=model.strip(),
@@ -103,6 +111,7 @@ def _get_judge_configs() -> list[ModelConfig]:
                     endpoint_url=base_url,
                     custom_prompt=custom_prompt,
                     max_output_tokens=max_output_tokens,
+                    web_search_sites=web_search_sites,
                 )
             )
         return configs
@@ -264,8 +273,9 @@ def _score_judge_item(item: JudgeItem) -> Tuple[float, JudgeResults]:
         or not math.isfinite(score)
     ):
         raise RuntimeError("LLM judge returned an invalid overall score")
-    judge_results = [
-        {
+    judge_results = []
+    for judged in result["model_results"]:
+        judge_result = {
             "model": judged["model"],
             "provider": judged["provider"],
             "score": judged["score"],
@@ -273,8 +283,12 @@ def _score_judge_item(item: JudgeItem) -> Tuple[float, JudgeResults]:
             "attempts": judged["attempts"],
             "explanation": _storable_text(judged["explanation"]),
         }
-        for judged in result["model_results"]
-    ]
+        if "sources" in judged:
+            judge_result["sources"] = [
+                {key: _storable_text(value) for key, value in source.items()}
+                for source in judged["sources"]
+            ]
+        judge_results.append(judge_result)
     return clamp_score(score), judge_results
 
 

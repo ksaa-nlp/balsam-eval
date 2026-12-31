@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 import run
+from src.llm_judger import web_search
 from src.metrics import llm_judge_metric
 
 QUESTIONS = [f"سؤال {n}؟" for n in range(12)]
@@ -119,6 +120,7 @@ def build(monkeypatch, tmp_path, provider, gcs):
         monkeypatch.setenv("RESULTS_PATH", f"dev/evaluations/{job_path}")
         # Each build is a new process, so nothing may survive in memory.
         monkeypatch.setattr(llm_judge_metric, "_GENERATIVE_JUDGE", None)
+        monkeypatch.setattr(llm_judge_metric, "_MCQ_JUDGE", None)
         monkeypatch.setattr(llm_judge_metric, "_JUDGE_SCORE_CACHE", {})
         return run._run()
 
@@ -158,3 +160,44 @@ def test_every_question_is_answered_and_judged_once_across_retries(build, provid
     assert build("8/50") == 0
     assert judged(gcs, "7/43") == judged(gcs, "8/50")
     assert provider.replies == {key: 2 for key in once}
+
+
+@pytest.mark.e2e
+def test_retry_does_not_search_again_for_a_judged_answer(build, provider, gcs, monkeypatch):
+    searched = Counter()
+    refused = {QUESTIONS[4]}
+
+    def openai(_url, _headers, body):
+        subject = re.findall(r"سؤال \d+؟", body["input"])[-1]
+        if subject in refused:
+            raise ValueError("search is down")
+        searched[subject] += 1
+        action = {"type": "search", "sources": [{"url": f"https://moh.gov.sa/{len(subject)}"}]}
+        text = json.dumps({"score": 0.5, "explanation": "سبب"})
+        return {
+            "output": [
+                {"type": "web_search_call", "status": "completed", "action": action},
+                {"type": "message", "content": [{"type": "output_text", "text": text}]},
+            ]
+        }
+
+    monkeypatch.setattr(web_search, "_post", openai)
+    judge = {
+        "model": "judge",
+        "provider": "openai",
+        "apiKeyEnv": "KEY",
+        "webSearchSites": ["moh.gov.sa"],
+    }
+    monkeypatch.setenv("KEY", "key")
+    monkeypatch.setenv(
+        "JUDGE_CONFIGS_B64", base64.b64encode(json.dumps([judge]).encode()).decode()
+    )
+
+    assert build("9/60") == 1
+    assert "1 of 12 failed, 11 saved" in run.finalize_job.call_args.kwargs["error"]
+    refused.clear()
+    assert build("9/60") == 0
+
+    assert searched == {question: 1 for question in QUESTIONS}
+    _, kept = judged(gcs, "9/60")
+    assert all(results[0]["sources"][0]["title"] == "" for _, results in kept)
