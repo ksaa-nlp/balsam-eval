@@ -28,6 +28,7 @@ from lm_eval.models.api_models import JsonChatStr  # type: ignore[import-untyped
 from lm_eval.models.openai_completions import (  # type: ignore[import-untyped]
     OpenAIChatCompletion,
 )
+from src.adapters.chat._provider_requests import ProviderChatCompletion
 from src.adapters.chat._provider_utils import validate_generation_results
 
 logger = logging.getLogger(__name__)
@@ -170,12 +171,12 @@ def _has_multimodal(requests: list) -> bool:
 
 @register_model("openai")
 # @register_model("openai-chat-completions")
-class OpenAIAudioLM(OpenAIChatCompletion):
+class OpenAIAudioLM(ProviderChatCompletion, OpenAIChatCompletion):
     """OpenAI chat-completions adapter with audio support.
 
     Inherits all text-only functionality from lm-eval's OpenAIChatCompletion
-    (payload creation, response parsing, tenacity retry, async batching,
-    caching). Overrides generate_until() only when audio is present.
+    (payload creation, response parsing, async batching).
+    Overrides generate_until() only when audio is present.
     """
 
     MULTIMODAL = True

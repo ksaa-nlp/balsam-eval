@@ -56,6 +56,20 @@ def test_create_model_adapter_uses_cohere_adapter_and_isolated_api_key(monkeypat
     assert adapter.api_key == "key"
 
 
+def test_create_model_adapter_uses_local_adapter_and_isolated_api_key():
+    config = base.ModelConfig(
+        name="glm-5.2",
+        provider="local",
+        api_key="judge-key",
+        endpoint_url="https://api.z.ai/api/paas/v4/chat/completions",
+    )
+
+    adapter = base.create_model_adapter(config)
+
+    assert adapter.api_key == "judge-key"
+    assert adapter.header == {"Authorization": "Bearer judge-key"}
+
+
 def test_create_model_adapter_rejects_unknown_provider():
     config = base.ModelConfig("judge")
     config.provider = "unknown"

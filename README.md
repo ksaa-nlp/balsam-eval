@@ -75,6 +75,18 @@ early. Stopping the build itself (cancel, timeout) loses only the calls in
 flight. If the saved replies cannot be read, the file fails before asking
 anything.
 
+### Providers that differ from OpenAI
+
+On a custom URL and on OpenAI, for tested models and judges alike:
+
+| The provider                                    | The runner                                                                           |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Refuses a setting (`seed`, `temperature`, ...)  | Asks again without it, and leaves it out for the rest of the job. The log names it.  |
+| Says when to come back (`Retry-After`)          | Waits that long, for up to 15 minutes a question.                                    |
+| Answers 429, 5xx or not at all                  | Asks up to 3 times, with growing waits.                                              |
+| Puts an error inside a 200 reply                | Treats it as a failure, never as a blank answer.                                     |
+| Refuses the request for any other reason        | Fails that question at once with the provider's own text.                            |
+
 ## Environment variables
 
 | Variable                | Mode    | Notes                                                                   |
