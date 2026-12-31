@@ -1,8 +1,10 @@
 """Judges that search through their own provider, and are refused when they can't."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from google.genai import types
 
 from src.llm_judger import base_llm_judge as base
 from src.llm_judger import web_search
@@ -108,6 +110,35 @@ def test_claude_that_never_finishes_is_not_continued_forever(post):
     assert post.call_count == 1 + web_search.MAX_CONTINUATIONS
 
 
+def gemini_response(queries, text=VERDICT):
+    chunk = types.GroundingChunk(
+        web=types.GroundingChunkWeb(uri=PAGE["url"], title=PAGE["title"])
+    )
+    metadata = types.GroundingMetadata(web_search_queries=queries, grounding_chunks=[chunk])
+    return SimpleNamespace(
+        text=text, candidates=[types.Candidate(grounding_metadata=metadata)]
+    )
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    monkeypatch.setattr(base.time, "sleep", MagicMock())
+    client = MagicMock()
+    monkeypatch.setattr("src.adapters.chat.gemini.genai.Client", lambda **_kwargs: client)
+    return client.models.generate_content
+
+
+def test_gemini_searches_with_google(gemini):
+    gemini.return_value = gemini_response(["استعلام"])
+
+    result = judge(config("gemini", max_output_tokens=99))
+
+    assert result["sources"] == [PAGE]
+    sent_config = gemini.call_args.kwargs["config"]
+    assert sent_config.tools == [types.Tool(google_search=types.GoogleSearch())]
+    assert (sent_config.temperature, sent_config.max_output_tokens) == (0.0, 99)
+
+
 # --- a score needs a search ------------------------------------------------------
 
 
@@ -134,6 +165,15 @@ def test_reply_without_a_search_is_asked_again_then_fails(post, judge_config, re
         judge(judge_config)
     assert post.call_count == 3
     assert isinstance(raised.value.__cause__, web_search.EmptyGenerationError)
+
+
+def test_gemini_reply_without_a_search_is_asked_again(gemini):
+    gemini.side_effect = [
+        gemini_response(None),
+        SimpleNamespace(text=VERDICT, candidates=None),
+        gemini_response(["q"]),
+    ]
+    assert judge(config("gemini"))["attempts"] == 3
 
 
 def test_search_that_found_nothing_still_counts(post):
@@ -167,6 +207,7 @@ def test_rejected_key_is_not_retried(post):
         ("local", None, [], "has no web search"),
         ("openai", "https://openrouter.ai/api/v1/chat/completions", [], "has no web search"),
         ("openai", "https://api.openai.com.evil.test/v1", [], "has no web search"),
+        ("gemini", None, ["moh.gov.sa"], "cannot limit"),
     ],
 )
 def test_judge_that_cannot_obey_the_setting_is_refused(provider, url, sites, message):

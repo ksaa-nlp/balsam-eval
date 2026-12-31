@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional, cast
 from urllib.parse import urlsplit
 
 import requests
+from google.genai import types
 
 from src.adapters.chat._provider_utils import EmptyGenerationError
+from src.adapters.chat.gemini import GeminiLM
 
 if TYPE_CHECKING:
     from src.llm_judger.base_llm_judge import ModelConfig
@@ -21,7 +23,7 @@ _PROVIDER_BY_HOST = {
     "api.openai.com": "openai",
     "api.anthropic.com": "anthropic",
 }
-_PROVIDERS = ("openai", "anthropic")
+_SITE_LIST_PROVIDERS = ("openai", "anthropic")
 
 
 @dataclass
@@ -34,16 +36,20 @@ class SearchReply:
 
 def search_provider(provider: str, endpoint_url: Optional[str]) -> Optional[str]:
     """Whose web search a judge can use, or None."""
+    if provider == "gemini":
+        return "gemini"
     if not endpoint_url:
-        return provider if provider in _PROVIDERS else None
+        return provider if provider in _SITE_LIST_PROVIDERS else None
     return _PROVIDER_BY_HOST.get(urlsplit(endpoint_url).hostname or "")
 
 
 def _supported_provider(config: ModelConfig) -> str:
-    """Refuse a judge that would score without searching."""
+    """Refuse a judge that would score without searching, or search outside the listed sites."""
     provider = search_provider(config.provider, config.endpoint_url)
     if provider is None:
         raise ValueError(f"Judge {config.name} has no web search")
+    if config.web_search_sites and provider not in _SITE_LIST_PROVIDERS:
+        raise ValueError(f"Judge {config.name} cannot limit its web search to a list of sites")
     return provider
 
 
@@ -73,11 +79,18 @@ class SearchingJudge:
         self._sites = config.web_search_sites or []
         self._max_tokens = max_tokens
         self._api_key = config.api_key or ""
-        if not config.api_key:
+        self._gemini: Any = None
+        if provider == "gemini":
+            # lm-eval's registry decorator hides the constructor from type checkers.
+            self._gemini = cast(Any, GeminiLM)(
+                model_name=config.name, api_key=config.api_key, base_url=config.endpoint_url
+            )
+        elif not config.api_key:
             raise ValueError(f"Judge {config.name} needs an API key to search the web")
         self._ask = {
             "openai": self._ask_openai,
             "anthropic": self._ask_anthropic,
+            "gemini": self._ask_gemini,
         }[provider]
 
     def generate(self, prompt: str) -> SearchReply:
@@ -163,3 +176,20 @@ class SearchingJudge:
                 break
             messages.append({"role": "assistant", "content": content})
         return text, searches
+
+    def _ask_gemini(self, prompt: str) -> tuple[str, list[list[dict[str, Any]]]]:
+        config = self._gemini._gen_config(gen_kwargs={"max_gen_toks": self._max_tokens})
+        config.tools = [types.Tool(google_search=types.GoogleSearch())]
+        response = self._gemini.client.models.generate_content(
+            model=self._gemini.model_name, contents=prompt, config=config
+        )
+        candidate = response.candidates[0] if response.candidates else None
+        metadata = candidate.grounding_metadata if candidate else None
+        if not metadata or not metadata.web_search_queries:
+            return "", []
+        pages = [
+            {"url": chunk.web.uri, "title": chunk.web.title}
+            for chunk in metadata.grounding_chunks or []
+            if chunk.web
+        ]
+        return response.text or "", [pages]
