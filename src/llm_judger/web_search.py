@@ -14,12 +14,14 @@ if TYPE_CHECKING:
     from src.llm_judger.base_llm_judge import ModelConfig
 
 MAX_SEARCHES = 3
+MAX_CONTINUATIONS = 5
 TIMEOUT_SECONDS = 600
 
 _PROVIDER_BY_HOST = {
     "api.openai.com": "openai",
+    "api.anthropic.com": "anthropic",
 }
-_PROVIDERS = ("openai",)
+_PROVIDERS = ("openai", "anthropic")
 
 
 @dataclass
@@ -75,6 +77,7 @@ class SearchingJudge:
             raise ValueError(f"Judge {config.name} needs an API key to search the web")
         self._ask = {
             "openai": self._ask_openai,
+            "anthropic": self._ask_anthropic,
         }[provider]
 
     def generate(self, prompt: str) -> SearchReply:
@@ -124,3 +127,39 @@ class SearchingJudge:
         return text, [
             action.get("sources") or [] for action in actions if action.get("type") == "search"
         ]
+
+    def _ask_anthropic(self, prompt: str) -> tuple[str, list[list[dict[str, Any]]]]:
+        tool: dict[str, Any] = {
+            "type": "web_search_20250305",
+            "name": "web_search",
+            "max_uses": MAX_SEARCHES,
+        }
+        if self._sites:
+            tool["allowed_domains"] = self._sites
+        messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+        text = ""
+        searches = []
+        for _ in range(1 + MAX_CONTINUATIONS):
+            data = _post(
+                "https://api.anthropic.com/v1/messages",
+                {"x-api-key": self._api_key, "anthropic-version": "2023-06-01"},
+                {
+                    "model": self._model,
+                    "max_tokens": self._max_tokens,
+                    "messages": messages,
+                    "tools": [tool],
+                },
+            )
+            content = data.get("content") or []
+            for block in content:
+                if block.get("type") == "text":
+                    text += block["text"]
+                elif block.get("type") == "web_search_tool_result":
+                    # A failed search holds one error object here instead of a list.
+                    if isinstance(block.get("content"), list):
+                        searches.append(block["content"])
+                    text = ""
+            if data.get("stop_reason") != "pause_turn":
+                break
+            messages.append({"role": "assistant", "content": content})
+        return text, searches

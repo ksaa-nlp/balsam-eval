@@ -49,6 +49,10 @@ def openai_search(*pages, status="completed", kind="search"):
     }
 
 
+def claude_search(content):
+    return {"type": "web_search_tool_result", "content": content}
+
+
 def judge(judge_config):
     adapter = base.create_model_adapter(judge_config)
     return base.call_model_adapter_with_retry(adapter, "prompt", provider=judge_config.provider)
@@ -73,6 +77,37 @@ def test_openai_must_search_and_only_the_listed_sites(post):
     assert body["max_output_tokens"] == 99
 
 
+def test_claude_continues_a_paused_turn_and_keeps_only_the_final_answer(post):
+    paused = [{"type": "text", "text": "Searching {"}, claude_search([PAGE])]
+    post.replies(
+        {"stop_reason": "pause_turn", "content": paused},
+        {
+            "stop_reason": "end_turn",
+            "content": [claude_search([]), {"type": "text", "text": VERDICT}],
+        },
+    )
+
+    result = judge(config("anthropic", sites=["moh.gov.sa"]))
+
+    assert (result["score"], result["sources"]) == (0.5, [PAGE])
+    assert sent(post)["tools"] == [
+        {
+            "type": "web_search_20250305",
+            "name": "web_search",
+            "max_uses": web_search.MAX_SEARCHES,
+            "allowed_domains": ["moh.gov.sa"],
+        }
+    ]
+    assert sent(post, 1)["messages"][1] == {"role": "assistant", "content": paused}
+    assert sent(post, 1)["tools"] == sent(post)["tools"]
+
+
+def test_claude_that_never_finishes_is_not_continued_forever(post):
+    post.replies(*[{"stop_reason": "pause_turn", "content": [claude_search([PAGE])]}] * 99)
+    base.create_model_adapter(config("anthropic")).generate("prompt")
+    assert post.call_count == 1 + web_search.MAX_CONTINUATIONS
+
+
 # --- a score needs a search ------------------------------------------------------
 
 
@@ -82,6 +117,15 @@ def test_openai_must_search_and_only_the_listed_sites(post):
         (config(), openai_reply()),
         (config(), openai_reply(openai_search(status="failed"))),
         (config(), openai_reply(openai_search(kind="open_page"))),
+        (
+            config("anthropic"),
+            {
+                "content": [
+                    claude_search({"type": "web_search_tool_result_error", "error_code": "x"}),
+                    {"type": "text", "text": VERDICT},
+                ]
+            },
+        ),
     ],
 )
 def test_reply_without_a_search_is_asked_again_then_fails(post, judge_config, reply):
