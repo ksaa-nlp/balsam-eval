@@ -110,7 +110,9 @@ def call_model_adapter_with_retry(
 ) -> Dict[str, Any]:
     """Call model adapter with retry logic."""
 
+    last_error: Optional[Exception] = None
     for attempt in range(max_retries):
+        last_error = None
         try:
             # Try different methods to call the model based on its type
             model_response: Any = None
@@ -206,6 +208,7 @@ def call_model_adapter_with_retry(
 
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error("Model call error (attempt %d): %s", attempt+1, e)
+            last_error = e
             if not isinstance(e, EmptyGenerationError) and not is_retryable_error(
                 e, provider=provider
             ):
@@ -216,7 +219,9 @@ def call_model_adapter_with_retry(
             logger.info("Retrying after %d seconds...", wait_time)
             time.sleep(wait_time)
 
-    raise RuntimeError(f"LLM judge: unable to get a valid response after {max_retries} retries")
+    raise RuntimeError(
+        f"LLM judge: unable to get a valid response after {max_retries} retries"
+    ) from last_error
 
 
 class BaseLLMJudge(ABC):
