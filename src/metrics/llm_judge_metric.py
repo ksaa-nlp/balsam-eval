@@ -30,6 +30,9 @@ from src.metrics.metrics_utils import append_mcq_options_template, clamp_score
 
 logger = logging.getLogger(__name__)
 
+# A search takes far longer than a plain judgement, and a build has a fixed time limit.
+SEARCH_WORKERS = 4
+
 # (question, gold, pred, mcq_options | None, custom_prompt | None)
 JudgeItem = Tuple[str, Any, Any, Optional[list], Optional[str]]
 JudgeCacheKey = Tuple[str, str, str, Tuple[str, ...], Optional[str]]
@@ -292,6 +295,19 @@ def _score_judge_item(item: JudgeItem) -> Tuple[float, JudgeResults]:
     return clamp_score(score), judge_results
 
 
+def _judge_workers() -> int:
+    """How many answers to judge at once."""
+    # Only this variable can turn web search on.
+    if not os.getenv("JUDGE_CONFIGS_B64"):
+        return 1
+    if all(config.web_search_sites is None for config in _get_judge_configs()):
+        return 1
+    # Built here so the threads share them, and an unsupported judge stops before any call.
+    _get_generative_judge()
+    _get_mcq_judge()
+    return SEARCH_WORKERS
+
+
 def compute_llm_judge_aggregation(items: List[JudgeItem]) -> float:
     """Score items once and reuse scores for per-question result export."""
     keys = [_judge_cache_key(item) for item in items]
@@ -300,7 +316,9 @@ def compute_llm_judge_aggregation(items: List[JudgeItem]) -> float:
     def score(item: JudgeItem) -> None:
         _JUDGE_SCORE_CACHE[_judge_cache_key(item)] = _score_judge_item(item)
 
-    run_all(score, uncached, desc="LLM-as-judge")
+    run_all(
+        score, uncached, desc="LLM-as-judge", workers=_judge_workers() if uncached else 1
+    )
 
     scores = [_JUDGE_SCORE_CACHE[key][0] for key in keys]
 

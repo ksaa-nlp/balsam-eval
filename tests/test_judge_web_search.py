@@ -318,3 +318,17 @@ def test_sources_reach_the_result_file_in_storable_form(monkeypatch, post):
     assert llm_judge_metric.compute_llm_judge_aggregation([item]) == 0.5
     (result,) = llm_judge_metric.get_judge_results(item)
     assert result["sources"] == [{"url": "https://a.test", "title": "ab"}]
+
+
+@pytest.mark.parametrize(("extra", "workers"), [({}, 1), ({"webSearchSites": []}, 4)])
+def test_only_searching_judges_run_in_parallel(monkeypatch, extra, workers):
+    set_judges(monkeypatch, {**JUDGE, **extra})
+    run_all = MagicMock(side_effect=lambda score, items, **_kwargs: [score(item) for item in items])
+    monkeypatch.setattr(llm_judge_metric, "run_all", run_all)
+    monkeypatch.setattr(llm_judge_metric, "_score_judge_item", lambda _item: (1.0, []))
+    item = ("q", "ref", "given", None, None)
+
+    llm_judge_metric.compute_llm_judge_aggregation([item])
+    llm_judge_metric.compute_llm_judge_aggregation([item])
+
+    assert [call.kwargs["workers"] for call in run_all.call_args_list] == [workers, 1]
