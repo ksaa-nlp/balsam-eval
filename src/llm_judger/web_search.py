@@ -22,6 +22,7 @@ TIMEOUT_SECONDS = 600
 _PROVIDER_BY_HOST = {
     "api.openai.com": "openai",
     "api.anthropic.com": "anthropic",
+    "api.deepseek.com": "deepseek",
 }
 _SITE_LIST_PROVIDERS = ("openai", "anthropic")
 
@@ -35,7 +36,7 @@ class SearchReply:
 
 
 def search_provider(provider: str, endpoint_url: Optional[str]) -> Optional[str]:
-    """Whose web search a judge can use, or None."""
+    """Whose web search a judge can use, or None. A DeepSeek judge is known only by its URL."""
     if provider == "gemini":
         return "gemini"
     if not endpoint_url:
@@ -91,6 +92,7 @@ class SearchingJudge:
             "openai": self._ask_openai,
             "anthropic": self._ask_anthropic,
             "gemini": self._ask_gemini,
+            "deepseek": self._ask_deepseek,
         }[provider]
 
     def generate(self, prompt: str) -> SearchReply:
@@ -193,3 +195,29 @@ class SearchingJudge:
             if chunk.web
         ]
         return response.text or "", [pages]
+
+    def _ask_deepseek(self, prompt: str) -> tuple[str, list[list[dict[str, Any]]]]:
+        data = _post(
+            "https://api.deepseek.com/chat/completions",
+            {"Authorization": f"Bearer {self._api_key}"},
+            {
+                "model": self._model,
+                "messages": [{"role": "user", "content": prompt}],
+                "tools": [{"type": "deepseek_web_search"}],
+                "max_tokens": self._max_tokens,
+            },
+        )
+        # DeepSeek reports a failed generation with status 200.
+        if data.get("error"):
+            raise EmptyGenerationError(f"Judge {self._model} failed: {data['error']}")
+        message = data["choices"][0]["message"]
+        calls = [
+            call
+            for step in message.get("server_tool_calls") or []
+            for call in step.get("calls") or []
+        ]
+        return message.get("content") or "", [
+            call.get("sources") or []
+            for call in calls
+            if call.get("type") == "deepseek_web_search" and call.get("status") == "completed"
+        ]

@@ -11,6 +11,7 @@ from src.llm_judger import web_search
 
 VERDICT = '{"score": 0.5, "explanation": "سبب"}'
 PAGE = {"url": "https://moh.gov.sa/a", "title": "وزارة الصحة"}
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 
 
 def config(provider="openai", sites=(), endpoint_url=None, **kwargs):
@@ -53,6 +54,15 @@ def openai_search(*pages, status="completed", kind="search"):
 
 def claude_search(content):
     return {"type": "web_search_tool_result", "content": content}
+
+
+def deepseek_reply(*calls):
+    message = {"content": VERDICT, "server_tool_calls": [{"index": 0, "calls": list(calls)}]}
+    return {"choices": [{"message": message}]}
+
+
+def deepseek_search(*pages, status="completed"):
+    return {"type": "deepseek_web_search", "status": status, "sources": list(pages)}
 
 
 def judge(judge_config):
@@ -110,6 +120,16 @@ def test_claude_that_never_finishes_is_not_continued_forever(post):
     assert post.call_count == 1 + web_search.MAX_CONTINUATIONS
 
 
+def test_deepseek_judge_is_known_by_its_url(post):
+    post.replies(deepseek_reply(deepseek_search(PAGE)))
+
+    result = judge(config("local", endpoint_url=DEEPSEEK_URL))
+
+    assert result["sources"] == [PAGE]
+    assert post.call_args.args == (DEEPSEEK_URL,)
+    assert sent(post)["tools"] == [{"type": "deepseek_web_search"}]
+
+
 def gemini_response(queries, text=VERDICT):
     chunk = types.GroundingChunk(
         web=types.GroundingChunkWeb(uri=PAGE["url"], title=PAGE["title"])
@@ -157,6 +177,12 @@ def test_gemini_searches_with_google(gemini):
                 ]
             },
         ),
+        (config("local", endpoint_url=DEEPSEEK_URL), deepseek_reply()),
+        (
+            config("local", endpoint_url=DEEPSEEK_URL),
+            deepseek_reply(deepseek_search(status="failed")),
+        ),
+        (config("local", endpoint_url=DEEPSEEK_URL), {"error": {"message": "busy"}}),
     ],
 )
 def test_reply_without_a_search_is_asked_again_then_fails(post, judge_config, reply):
@@ -208,6 +234,7 @@ def test_rejected_key_is_not_retried(post):
         ("openai", "https://openrouter.ai/api/v1/chat/completions", [], "has no web search"),
         ("openai", "https://api.openai.com.evil.test/v1", [], "has no web search"),
         ("gemini", None, ["moh.gov.sa"], "cannot limit"),
+        ("local", DEEPSEEK_URL, ["moh.gov.sa"], "cannot limit"),
     ],
 )
 def test_judge_that_cannot_obey_the_setting_is_refused(provider, url, sites, message):
